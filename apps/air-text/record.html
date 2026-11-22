@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shake Recorder</title>
+<style>
+:root{--bg:#07080c;--panel:#12141b;--ink:#eef0f6;--dim:#8a90a2;--acc:#ffcf3f;--rec:#ff4d4d;--ok:#5fd38d}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh;padding:20px 16px 40px;max-width:560px;margin:0 auto}
+h1{font-size:30px;line-height:1.1;margin-bottom:6px}
+.sub{color:var(--dim);margin-bottom:18px}
+ol{padding-left:22px;margin:0 0 18px}
+ol li{margin:6px 0}
+b{color:var(--acc);font-weight:600}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+button{flex:1 1 140px;min-height:56px;border:0;border-radius:14px;font:600 18px system-ui,sans-serif;background:var(--panel);color:var(--ink);border:1px solid #2a2e3a}
+button.main{background:var(--acc);color:#111;border:0}
+button.rec{background:var(--rec);color:#fff;border:0}
+button:disabled{opacity:.35}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+.stat{background:var(--panel);border-radius:12px;padding:10px}
+.stat .v{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .l{font-size:13px;color:var(--dim)}
+canvas{width:100%;height:150px;background:var(--panel);border-radius:12px;display:block}
+label{display:block;color:var(--dim);font-size:14px;margin-top:10px}
+input{width:100%;font-size:16px;padding:12px;border-radius:10px;border:1px solid #2a2e3a;background:var(--panel);color:var(--ink);margin-top:4px}
+#msg{min-height:24px;margin:10px 0;color:var(--ok)}
+#msg.err{color:var(--rec)}
+.timer{font-size:48px;font-weight:800;text-align:center;font-variant-numeric:tabular-nums;margin:6px 0}
+.legend{font-size:13px;color:var(--dim);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:3px;vertical-align:middle;margin:0 4px 0 10px}
+</style>
+</head>
+<body>
+<h1>Shake recorder</h1>
+<p class="sub">Records your phone's motion sensors so Claude can tune the Air Text app to your real movement.</p>
+
+<ol>
+  <li>Tap <b>Start sensors</b> (allow motion access if asked).</li>
+  <li>Hold the phone exactly as you will for the real thing, screen facing the audience.</li>
+  <li>Tap <b>Record</b>, then <b>hold still for 2 seconds</b>.</li>
+  <li><b>Shake</b> your normal way for about 10 seconds.</li>
+  <li>Bring the phone <b>back to the exact spot where you started</b>, hold still 2 seconds, tap <b>Stop</b>.</li>
+  <li>Tap <b>Save file</b> and attach it in the Claude chat (or <b>Copy</b> and paste).</li>
+</ol>
+
+<div class="row">
+  <button id="start" class="main">Start sensors</button>
+  <button id="rec" disabled>Record</button>
+</div>
+
+<div class="timer" id="timer">0.0 s</div>
+
+<div class="stats">
+  <div class="stat"><div class="v" id="hz">–</div><div class="l">sensor Hz</div></div>
+  <div class="stat"><div class="v" id="fps">–</div><div class="l">screen Hz</div></div>
+  <div class="stat"><div class="v" id="peak">–</div><div class="l">peak g</div></div>
+</div>
+
+<canvas id="plot"></canvas>
+<div class="legend"><i style="background:#ffcf3f"></i>acceleration (no gravity)<i style="background:#6fb6ff"></i>rotation speed</div>
+
+<label for="width">Roughly how wide is your movement? (cm, optional)</label>
+<input id="width" type="number" inputmode="numeric" placeholder="e.g. 50">
+<label for="note">Anything else? (optional)</label>
+<input id="note" type="text" placeholder="e.g. arm straight, pivot at the shoulder">
+
+<div id="msg"></div>
+<div class="row">
+  <button id="save" disabled>Save file</button>
+  <button id="copy" disabled>Copy data</button>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const buf = [];            // live buffer for the plot
+let rows = [];             // recorded rows
+let recording = false, recStart = 0, lastT = 0, peakG = 0;
+let evCount = 0, evWin = performance.now();
+let frames = 0, frWin = performance.now(), screenHz = 0, sensorHz = 0;
+let wakeLock = null, csv = '';
+
+function msg(t, err){ const m=$('msg'); m.textContent=t; m.className=err?'err':''; }
+
+function onMotion(e){
+  const a=e.acceleration||{}, g=e.accelerationIncludingGravity||{}, r=e.rotationRate||{};
+  const t=e.timeStamp;
+  evCount++;
+  const ax=a.x??NaN, ay=a.y??NaN, az=a.z??NaN;
+  const mag=Math.hypot(ax||0,ay||0,az||0);
+  const rot=Math.hypot(r.alpha||0,r.beta||0,r.gamma||0);
+  buf.push([t,mag,rot]); while(buf.length>300) buf.shift();
+  if(recording){
+    peakG=Math.max(peakG,mag/9.81);
+    rows.push([t,ax,ay,az,g.x,g.y,g.z,r.alpha,r.beta,r.gamma,e.interval].map(v=>v==null||Number.isNaN(v)?'':(+v).toFixed(4)).join(','));
+  }
+  lastT=t;
+}
+
+async function start(){
+  try{
+    if(typeof DeviceMotionEvent!=='undefined' && typeof DeviceMotionEvent.requestPermission==='function'){
+      const res=await DeviceMotionEvent.requestPermission();
+      if(res!=='granted'){ msg('Motion access was refused. Allow it in browser settings and reload.',true); return; }
+    }
+    window.addEventListener('devicemotion',onMotion);
+    try{ wakeLock=await navigator.wakeLock?.request('screen'); }catch(_){}
+    $('start').disabled=true; $('start').textContent='Sensors on';
+    $('rec').disabled=false; $('rec').classList.add('rec');
+    setTimeout(()=>{ if(evCount===0 && !lastT) msg('No motion data yet. This browser may block sensors on this page.',true); },1500);
+  }catch(err){ msg('Could not start sensors: '+err.message,true); }
+}
+
+function toggleRec(){
+  if(!recording){
+    rows=[]; peakG=0; recording=true; recStart=performance.now();
+    $('rec').textContent='Stop'; $('save').disabled=$('copy').disabled=true; msg('');
+    if(navigator.vibrate) navigator.vibrate(60);
+  }else{
+    recording=false; $('rec').textContent='Record again';
+    if(navigator.vibrate) navigator.vibrate([40,60,40]);
+    buildCsv();
+  }
+}
+
+function buildCsv(){
+  const head=[
+    '# air-text shake recording v1',
+    '# date='+new Date().toISOString(),
+    '# ua='+navigator.userAgent,
+    '# screen_css='+screen.width+'x'+screen.height+' dpr='+devicePixelRatio+' orientation='+(screen.orientation?.angle??window.orientation??0),
+    '# sensor_hz='+sensorHz.toFixed(1)+' screen_hz='+screenHz.toFixed(1),
+    '# width_cm='+($('width').value||''),
+    '# note='+($('note').value||'').replace(/[\r\n]/g,' '),
+    't_ms,ax,ay,az,gx,gy,gz,rot_alpha,rot_beta,rot_gamma,interval_ms'
+  ];
+  csv=head.join('\n')+'\n'+rows.join('\n')+'\n';
+  const dur=rows.length>1?(parseFloat(rows[rows.length-1])-parseFloat(rows[0]))/1000:0;
+  msg(rows.length+' samples, '+dur.toFixed(1)+' s recorded. Save or copy it.');
+  $('save').disabled=$('copy').disabled=rows.length===0;
+}
+
+function save(){
+  buildCsv();
+  const blob=new Blob([csv],{type:'text/csv'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url; a.download='shake-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),5000);
+  msg('Saved. Attach the .csv file in the Claude chat.');
+}
+
+async function copy(){
+  buildCsv();
+  try{ await navigator.clipboard.writeText(csv); msg('Copied ('+Math.round(csv.length/1024)+' KB). Paste it in the Claude chat.'); }
+  catch(_){ msg('Copy was refused. Use Save file instead.',true); }
+}
+
+function draw(){
+  const c=$('plot'), dpr=devicePixelRatio||1, W=c.clientWidth, H=c.clientHeight;
+  if(c.width!==W*dpr){ c.width=W*dpr; c.height=H*dpr; }
+  const x=c.getContext('2d'); x.setTransform(dpr,0,0,dpr,0,0); x.clearRect(0,0,W,H);
+  if(buf.length>1){
+    const t1=buf[buf.length-1][0], span=4000;
+    const line=(idx,scale,color)=>{ x.beginPath(); x.strokeStyle=color; x.lineWidth=2;
+      buf.forEach((p,i)=>{ const px=W-(t1-p[0])/span*W, py=H-6-Math.min(1,p[idx]/scale)*(H-12); i?x.lineTo(px,py):x.moveTo(px,py); }); x.stroke(); };
+    line(2,1500,'#6fb6ff'); line(1,40,'#ffcf3f');
+  }
+}
+
+function loop(now){
+  frames++;
+  if(now-frWin>1000){ screenHz=frames*1000/(now-frWin); frames=0; frWin=now; $('fps').textContent=Math.round(screenHz); }
+  if(now-evWin>1000){ sensorHz=evCount*1000/(now-evWin); evCount=0; evWin=now; if(sensorHz) $('hz').textContent=Math.round(sensorHz); }
+  if(recording){ $('timer').textContent=((now-recStart)/1000).toFixed(1)+' s'; $('peak').textContent=peakG.toFixed(1); }
+  draw(); requestAnimationFrame(loop);
+}
+
+document.addEventListener('visibilitychange',async()=>{ if(document.visibilityState==='visible'&&$('start').disabled){ try{ wakeLock=await navigator.wakeLock?.request('screen'); }catch(_){} } });
+$('start').onclick=start; $('rec').onclick=toggleRec; $('save').onclick=save; $('copy').onclick=copy;
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
