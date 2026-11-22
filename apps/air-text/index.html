@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Air Text</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a night-time toy, playful but precise.
+   IDEA: a light-painting wand; the setup screen is its handle.
+   PICTURE: the word itself, glowing on black.
+   COLOUR and TYPE: pure black, one glowing colour chosen by the user; Archivo Black for the word, Inter for UI.
+   LAYOUT: one column; the wand view is the whole screen. */
+:root{--bg:#000;--panel:#101114;--line:#26282f;--ink:#f3f3f5;--dim:#8d909b;--glow:#ffd23f}
+*{box-sizing:border-box;margin:0;padding:0;min-width:0}
+html,body{background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+body{min-height:100vh;padding:max(20px,env(safe-area-inset-top)) 18px max(28px,env(safe-area-inset-bottom));max-width:560px;margin:0 auto}
+h1{font:44px/1.05 'Archivo Black',Impact,sans-serif;color:var(--glow);text-shadow:0 0 18px color-mix(in srgb,var(--glow) 60%,transparent);margin:8px 0 6px}
+.sub{color:var(--dim);margin-bottom:20px}
+label{display:block;font-size:14px;color:var(--dim);margin:14px 0 6px}
+input[type=text]{width:100%;font:28px/1.2 'Archivo Black',Impact,sans-serif;letter-spacing:.04em;text-transform:uppercase;padding:12px 14px;border-radius:14px;border:1px solid var(--line);background:var(--panel);color:var(--glow)}
+.sw{display:flex;gap:10px;flex-wrap:wrap}
+.sw button{width:44px;height:44px;border-radius:50%;border:3px solid transparent;cursor:pointer}
+.sw button[aria-pressed=true]{border-color:#fff}
+.go{width:100%;min-height:60px;margin:22px 0 10px;border:0;border-radius:16px;background:var(--glow);color:#000;font:22px 'Archivo Black',Impact,sans-serif;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid #fff;outline-offset:2px}
+details{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:12px 0}
+summary{cursor:pointer;font-weight:600}
+details p,details li{color:#c9cbd3;font-size:15px;margin-top:8px}
+details ul{padding-left:20px}
+.links{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;margin-top:10px}
+a{color:var(--glow)}
+#err{color:#ff6b6b;min-height:22px;margin-top:6px}
+/* wand view */
+#wand{position:fixed;inset:0;background:#000;display:none;touch-action:none}
+#wand canvas{position:absolute;inset:0;width:100%;height:100%}
+#hint{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);text-align:center;color:#55585f;font-size:17px;pointer-events:none;padding:0 24px}
+#hint b{display:block;font:30px 'Archivo Black',Impact,sans-serif;color:#7a7d86;margin-bottom:8px}
+/* settings sheet over the wand */
+#sheet{position:absolute;left:0;right:0;bottom:0;background:rgba(16,17,20,.97);border-top:1px solid var(--line);border-radius:18px 18px 0 0;padding:16px 18px max(18px,env(safe-area-inset-bottom));display:none;max-height:88vh;overflow:auto}
+#sheet h2{font:20px 'Archivo Black',Impact,sans-serif;margin-bottom:4px}
+.row{display:flex;align-items:center;gap:12px;margin:12px 0}
+.row span{flex:0 0 7.5em;font-size:14px;color:var(--dim)}
+.row input[type=range]{flex:1;height:44px;accent-color:var(--glow)}
+.row output{flex:0 0 4.2em;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+.btns button{flex:1 1 120px;min-height:48px;border-radius:12px;border:1px solid var(--line);background:#1a1c21;color:var(--ink);font:600 16px Inter,sans-serif;cursor:pointer}
+.btns .primary{background:var(--glow);color:#000;border:0}
+#card{height:34px;border:2px dashed var(--glow);border-radius:6px;margin:6px auto 0;display:none}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.stats div{background:#1a1c21;border-radius:10px;padding:8px}
+.stats b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+.stats small{color:var(--dim);font-size:13px}
+.note{font-size:13px;color:var(--dim)}
+</style>
+</head>
+<body>
+<main id="home">
+  <h1>Air Text</h1>
+  <p class="sub">Shake your phone sideways in the dark: your word appears in the air, much bigger than the screen.</p>
+
+  <label for="txt">Your word</label>
+  <input id="txt" type="text" maxlength="14" value="HELLO" autocomplete="off" spellcheck="false">
+
+  <label>Colour</label>
+  <div class="sw" id="sw"></div>
+
+  <button class="go" id="go">Start</button>
+  <div id="err" role="alert"></div>
+
+  <details>
+    <summary>How to use it</summary>
+    <ul>
+      <li>Hold the phone upright, screen facing your audience (or a camera), and shake it sideways. Keep the same rhythm and width. Short words (2 to 5 letters) come out biggest.</li>
+      <li>After about a second of shaking, the word locks in place in the air. It is centred on the middle of your movement.</li>
+      <li>Best seen in a dark room through a camera: a long-exposure photo (night mode) or a video. To the naked eye, you see part of the word on each pass.</li>
+      <li>Tap the screen to open the settings: latency, size, screen scale.</li>
+      <li><b>Tune the latency:</b> if the word looks doubled, with one copy per direction, move the latency slider until the two copies merge.</li>
+    </ul>
+  </details>
+  <details>
+    <summary>How it works, and its limits</summary>
+    <p>The phone only measures acceleration and rotation, never position. The gyroscope gives the phone's orientation, so the word stays level and fixed whatever the tilt, swing or twist. Acceleration is then turned into position by integrating it twice. On its own that drifts by metres within seconds.</p>
+    <p>The trick is your repeated movement. The app finds its period. Over exactly one period, average acceleration and average velocity must both be zero. That cancels the drift at every sample, and the middle of the movement becomes the centre of the word. Display delay is compensated the same way: the next 50 ms will look like the same 50 ms one shake ago.</p>
+    <p>Measured on a real 2.2 Hz shake, 38 cm wide: the word stays within about 2–3 cm. The screen itself smears about 3 cm per frame at that speed, so the sensors are not the limit. Irregular shaking makes it worse.</p>
+  </details>
+  <div class="links"><a href="record.html">Shake recorder (for tuning)</a></div>
+</main>
+
+<div id="wand">
+  <canvas id="cv"></canvas>
+  <div id="hint"><b>Shake sideways</b>same rhythm, same width</div>
+  <div id="sheet" role="dialog" aria-label="Settings">
+    <h2>Settings</h2>
+    <div class="stats">
+      <div><b id="sPer">–</b><small>shakes / s</small></div>
+      <div><b id="sAmp">–</b><small>width</small></div>
+      <div><b id="sHz">–</b><small>sensor Hz</small></div>
+    </div>
+    <div class="row"><span>Latency</span><input id="lat" type="range" min="0" max="160" step="5"><output id="latO"></output></div>
+    <div class="row"><span>Max height</span><input id="size" type="range" min="30" max="100" step="5"><output id="sizeO"></output></div>
+    <div class="row"><span>Screen scale</span><input id="scale" type="range" min="120" max="220" step="1"><output id="scaleO"></output></div>
+    <div id="card"></div>
+    <p class="note" id="cardNote" style="display:none">Hold a bank card's short side against the box and slide until they match.</p>
+    <div class="btns">
+      <button id="calib">Calibrate scale</button>
+      <button id="mirror">Mirror: off</button>
+    </div>
+    <div class="btns">
+      <button id="back">Change word</button>
+      <button id="resume" class="primary">Resume</button>
+    </div>
+    <p class="note" id="diag"></p>
+  </div>
+</div>
+
+<script src="estimator.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const COLORS = ['#ffd23f', '#ff4f5e', '#3fe0ff', '#7dff6b', '#ff7ae6', '#ffffff'];
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('airtext.' + k); return v === null ? d : JSON.parse(v); } catch (_) { return d; } },
+  set(k, v) { try { localStorage.setItem('airtext.' + k, JSON.stringify(v)); } catch (_) {} }
+};
+const S = {
+  text: store.get('text', 'HELLO'), color: store.get('color', COLORS[0]),
+  lat: store.get('lat', 50), size: store.get('size', 75),
+  ppi: store.get('ppi', 160),          // CSS px per inch of this screen (Android dp ~ 160)
+  mirror: store.get('mirror', false),
+};
+let est = null, running = false, paused = false, wakeLock = null;
+let glyph = null, glyphAspect = 1, evCount = 0, evRate = 0, evWin = 0, lastEv = 0;
+let ampSmooth = 0;
+
+// ---------- home screen ----------
+$('txt').value = S.text;
+const setGlow = c => document.documentElement.style.setProperty('--glow', c);
+setGlow(S.color);
+$('sw').innerHTML = COLORS.map(c => `<button style="background:${c}" aria-label="colour ${c}" aria-pressed="${c === S.color}" data-c="${c}"></button>`).join('');
+$('sw').addEventListener('click', e => {
+  const c = e.target.dataset.c; if (!c) return;
+  S.color = c; store.set('color', c); setGlow(c);
+  for (const b of $('sw').children) b.setAttribute('aria-pressed', b.dataset.c === c);
+});
+
+function err(t) { $('err').textContent = t; }
+
+$('go').addEventListener('click', async () => {
+  err('');
+  S.text = ($('txt').value.trim() || 'HELLO').toUpperCase(); store.set('text', S.text);
+  try {
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      const r = await DeviceMotionEvent.requestPermission();
+      if (r !== 'granted') { err('Motion access was refused. Allow it in your browser settings, then reload.'); return; }
+    }
+  } catch (e) { err('Could not get motion access: ' + e.message); return; }
+  try { await document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }); } catch (_) {}
+  try { await screen.orientation?.lock?.('portrait'); } catch (_) {}
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (_) {}
+  try { await document.fonts.load('200px "Archivo Black"'); } catch (_) {}
+  makeGlyph();
+  startWand();
+});
+
+// ---------- the word, pre-rendered once ----------
+function makeGlyph() {
+  const fs = 300, pad = 40, c = document.createElement('canvas'), x = c.getContext('2d');
+  const font = `${fs}px "Archivo Black", Impact, "Arial Black", sans-serif`;
+  x.font = font;
+  const m = x.measureText(S.text);
+  const asc = m.actualBoundingBoxAscent || fs * 0.72, desc = m.actualBoundingBoxDescent || 0;
+  c.width = Math.ceil(m.width + 2 * pad); c.height = Math.ceil(asc + desc + 2 * pad);
+  x.font = font; x.fillStyle = S.color; x.textBaseline = 'alphabetic';
+  x.shadowColor = S.color; x.shadowBlur = 18;
+  x.fillText(S.text, pad, pad + asc);
+  glyph = c; glyphAspect = c.width / c.height;
+}
+
+// ---------- sensors ----------
+function onMotion(e) {
+  const g = e.accelerationIncludingGravity, r = e.rotationRate;
+  if (!g || g.x === null || !r || r.alpha === null) return;
+  evCount++; lastEv = performance.now();
+  est.push(e.timeStamp / 1000, (e.interval || 16) / 1000, [g.x, g.y, g.z], [r.alpha, r.beta, r.gamma]);
+}
+
+function startWand() {
+  est = new AirEstimator({ mirror: S.mirror });
+  $('home').style.display = 'none'; $('wand').style.display = 'block';
+  window.addEventListener('devicemotion', onMotion);
+  running = true; paused = false; evWin = performance.now(); evCount = 0;
+  setTimeout(() => { if (running && !lastEv) $('hint').innerHTML = '<b>No motion data</b>This browser blocks the sensors here, or the phone has no gyroscope.'; }, 2000);
+  requestAnimationFrame(frame);
+}
+
+function stopWand() {
+  running = false; window.removeEventListener('devicemotion', onMotion);
+  $('wand').style.display = 'none'; $('sheet').style.display = 'none'; $('home').style.display = 'block';
+  try { document.exitFullscreen?.(); } catch (_) {}
+}
+
+// ---------- drawing ----------
+const cv = $('cv'), ctx = cv.getContext('2d');
+function frame(now) {
+  if (!running) return;
+  requestAnimationFrame(frame);
+  render(now);
+}
+function render(now) {
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (now - evWin > 1000) { evRate = evCount * 1000 / (now - evWin); evCount = 0; evWin = now; }
+  if (paused) { drawPreview(W, H, dpr); return; }
+
+  const pose = est.pose(now / 1000 + S.lat / 1000);
+  $('hint').style.display = pose.ok ? 'none' : 'block';
+  if (!pose.ok) return;
+
+  const k = 0.0254 / S.ppi;                 // metres per CSS px
+  // word size: fit the movement width, limited by the screen height
+  const scrH = Math.max(W, H) * k, scrW = Math.min(W, H) * k;
+  const amp = est.stat.amp || 0.3;
+  ampSmooth = ampSmooth ? ampSmooth + 0.02 * (amp - ampSmooth) : amp;
+  const hMax = scrH * S.size / 100;
+  const hFit = (ampSmooth + 0.8 * scrW) / glyphAspect;
+  const th = Math.min(hMax, hFit), tw = th * glyphAspect;
+
+  // plane -> screen pixels. Screen px s (y down, from centre) -> device metres p = D s, D = R(-phi)·diag(k,-k).
+  // Plane W = P + M p  =>  s = (M D)^-1 (W - P)
+  const phi = ((screen.orientation && screen.orientation.angle) || 0) * Math.PI / 180;
+  const c = Math.cos(-phi), si = Math.sin(-phi);
+  const D = [c * k, si * k, si * k, -c * k];          // [d11, d12, d21, d22] = R(-phi)·diag(k,-k)
+  const m = pose.m;
+  const A = [m[0] * D[0] + m[1] * D[2], m[0] * D[1] + m[1] * D[3], m[2] * D[0] + m[3] * D[2], m[2] * D[1] + m[3] * D[3]];
+  const det = A[0] * A[3] - A[1] * A[2];
+  if (Math.abs(det) < 0.25 * k * k) return;          // screen almost edge-on to the audience
+  const I = [A[3] / det, -A[1] / det, -A[2] / det, A[0] / det];
+  // draw the word in plane coordinates with y flipped (text y goes down): W = (u, -v)
+  const a = I[0], b = I[2], cc = -I[1], d = -I[3];
+  const e = W / 2 - (I[0] * pose.x + I[1] * pose.y), f = H / 2 - (I[2] * pose.x + I[3] * pose.y);
+  ctx.setTransform(a * dpr, b * dpr, cc * dpr, d * dpr, e * dpr, f * dpr);
+  ctx.drawImage(glyph, -tw / 2, -th / 2, tw, th);
+}
+
+function drawPreview(W, H, dpr) {
+  // while paused: show the word small, upright, so the settings are readable
+  const w = W * 0.8, h = w / glyphAspect;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalAlpha = 0.35; ctx.drawImage(glyph, (W - w) / 2, H * 0.18 - h / 2, w, h); ctx.globalAlpha = 1;
+  $('sPer').textContent = est.T ? (1 / est.T).toFixed(1) : '–';
+  $('sAmp').textContent = est.stat.amp ? Math.round(est.stat.amp * 100) + ' cm' : '–';
+  $('sHz').textContent = evRate ? Math.round(evRate) : '–';
+  $('diag').textContent = `gyro axes: ${est.stat.map || '–'} · regularity ${(est.corr || 0).toFixed(2)}`;
+}
+
+// ---------- settings sheet ----------
+function bindRange(id, key, fmt) {
+  const el = $(id), out = $(id + 'O');
+  el.value = S[key]; out.textContent = fmt(S[key]);
+  el.addEventListener('input', () => { S[key] = +el.value; out.textContent = fmt(S[key]); store.set(key, S[key]); if (key === 'ppi') sizeCard(); });
+}
+bindRange('lat', 'lat', v => v + ' ms');
+bindRange('size', 'size', v => v + '%');
+bindRange('scale', 'ppi', v => v + ' px/in');
+function sizeCard() { $('card').style.width = (53.98 / 25.4 * S.ppi) + 'px'; }
+sizeCard();
+$('calib').addEventListener('click', () => {
+  const on = $('card').style.display !== 'block';
+  $('card').style.display = $('cardNote').style.display = on ? 'block' : 'none';
+});
+const mirrorLabel = () => $('mirror').textContent = 'Mirror: ' + (S.mirror ? 'on' : 'off');
+mirrorLabel();
+$('mirror').addEventListener('click', () => { S.mirror = !S.mirror; store.set('mirror', S.mirror); mirrorLabel(); est.o.mirror = S.mirror; });
+$('wand').addEventListener('click', e => {
+  if (e.target.closest('#sheet') || (est && est.shaking)) return;   // ignore thumb taps while shaking
+  paused = true; $('sheet').style.display = 'block'; $('hint').style.display = 'none';
+});
+$('resume').addEventListener('click', () => { paused = false; $('sheet').style.display = 'none'; });
+$('back').addEventListener('click', stopWand);
+// test hook (used by the automated replay test)
+window.__air = { S, makeGlyph, render, get est() { return est; }, reset() { est = new AirEstimator({ mirror: S.mirror }); }, canvas: cv };
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && running) { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (_) {} }
+});
+}
+</script>
+</body>
+</html>
