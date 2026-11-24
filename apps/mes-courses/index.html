@@ -95,6 +95,20 @@
   .dlg-annuler { background: #fff; color: #333; border: 3px solid #555; }
   .dlg-ok { background: #3a3a3a; color: #fff; border: 3px solid #3a3a3a; }
 
+  /* Onglets des listes (en préparation, dès qu'il y a deux listes) */
+  .onglets { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 14px 0; }
+  .onglet { flex: 1 1 140px; min-height: 64px; padding: 10px 12px; border: 3px solid #3a3a3a; border-radius: 14px; background: #fff; color: #3a3a3a; font: inherit; text-align: left; }
+  .onglet .o-nom { display: block; font-size: 21px; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; }
+  .onglet .o-total { display: block; font-size: 19px; font-weight: 700; margin-top: 3px; }
+  .onglet.actif { background: #3a3a3a; color: #fff; }
+  .carte-entete { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .carte-sous-total { font-size: 24px; font-weight: 800; color: #333; white-space: nowrap; }
+
+  /* « Déjà dans le panier » sous un produit */
+  .ligne-panier { flex-basis: 100%; padding-left: 58px; }
+  .ligne-panier span { display: inline-block; padding: 7px 12px; border-radius: 10px; background: #dcefd9; color: #0f4a14; border: 2px solid #0f4a14; font-size: 20px; font-weight: 800; line-height: 1.3; }
+  .ligne-panier span.partiel { background: #fde9c8; color: #6a3d00; border-color: #6a3d00; }
+
   /* ============================ MODE SOMBRE ===============================
      Pensé pour une vue basse : texte presque blanc sur fond presque noir
      (contraste maximal sans éblouir), bordures épaisses et claires, aucun
@@ -119,6 +133,11 @@
   [data-theme="sombre"] .val-qte { background: #121212; color: #f2f2f2; border-color: #8a8a8a; }
   [data-theme="sombre"] .detail-qte { color: #d6d6d6; }
   [data-theme="sombre"] .produit.pris { background: #1f3322; }
+  [data-theme="sombre"] .onglet { background: #1e1e1e; color: #f2f2f2; border-color: #e0e0e0; }
+  [data-theme="sombre"] .onglet.actif { background: #f2f2f2; color: #111; }
+  [data-theme="sombre"] .carte-sous-total { color: #f2f2f2; }
+  [data-theme="sombre"] .ligne-panier span { background: #1f3a24; color: #b9f0bd; border-color: #b9f0bd; }
+  [data-theme="sombre"] .ligne-panier span.partiel { background: #4a3510; color: #ffd99a; border-color: #ffd99a; }
   [data-theme="sombre"] .coche { background: #121212; border-color: #e0e0e0; }
   [data-theme="sombre"] .coche:checked { background: #f2f2f2; border-color: #f2f2f2; }
   [data-theme="sombre"] .coche:checked::after { color: #111; }
@@ -175,11 +194,9 @@
   <button id="btnMode" onclick="basculerMode()">🛒 Aller au magasin</button>
 </div>
 
-<div class="carte">
-  <div class="carte-titre" id="titreMagasin" onclick="renommerMagasin()">Mes courses</div>
-  <div class="filet-or"></div>
-  <main id="liste"></main>
-</div>
+<div id="onglets" class="onglets" role="group" aria-label="Listes" style="display:none;"></div>
+
+<div id="cartes"></div>
 
 <div id="zoneFin" style="display:none;"><button id="btnFin" onclick="finirCourses()">✅ Fini les courses</button></div>
 
@@ -194,23 +211,27 @@
       <button id="themeClair" onclick="choisirTheme('clair')">☀️ Clair</button>
       <button id="themeSombre" onclick="choisirTheme('sombre')">🌙 Sombre</button>
     </div>
-    <label class="btn" for="fichierProduits">📥 Importer un fichier</label>
+    <label class="btn" id="btnImporter" for="fichierProduits">📥 Importer un fichier</label>
     <input type="file" id="fichierProduits" accept=".xlsx,.xls,.csv" onchange="importerProduits(this)">
     <div class="astuce">Le fichier est lu ici, sur ton téléphone. Rien n'est envoyé sur internet.</div>
     <button onclick="exporterSauvegarde()">💾 Sauvegarder</button>
-    <div class="astuce">Copie de sécurité, au cas où le navigateur serait réinitialisé.</div>
+    <div class="astuce">Copie de sécurité de toutes tes listes, au cas où le téléphone serait réinitialisé.</div>
+    <div class="reglage-titre" style="margin-top:14px;">Listes</div>
+    <button onclick="creerListe()">➕ Nouvelle liste (autre magasin)</button>
+    <div class="astuce">Chaque liste a ses propres produits et prix. En magasin, toutes les listes s'affichent l'une sous l'autre, avec un seul total.</div>
     <div class="zone-danger">
-      <button class="danger" onclick="nouvelleListe()">🗑 Vider la liste</button>
+      <button class="danger" id="btnVider" onclick="viderListe()">🗑 Vider la liste</button>
       <label class="btn danger" for="fichierSauvegarde">📤 Restaurer une sauvegarde</label>
       <input type="file" id="fichierSauvegarde" accept=".json" onchange="importerSauvegarde(this)">
-      <button class="danger" id="btnDefaut" onclick="restaurerDefaut()">↩️ Restaurer la liste par défaut</button>
+      <button class="danger" id="btnDefaut" onclick="restaurerDefaut()">↩️ Restaurer les produits par défaut</button>
+      <button class="danger" id="btnSupprimerListe" onclick="supprimerListe()" style="display:none;">❌ Supprimer la liste</button>
     </div>
   
   </div>
 </div>
 
 <footer>
-  <div class="tot grand"><span>Total</span><span id="totEstime">0.00</span></div>
+  <div class="tot grand"><span id="libelleTotal">Total</span><span id="totEstime">0.00</span></div>
   <div class="tot" id="lignePris" style="display:none;"><span>Pris</span><span id="totPris">0.00</span></div>
   <div class="tot" id="ligneReste" style="display:none;"><span>Reste</span><span id="totReste">0.00</span></div>
   <div class="tot" id="ligneAide" style="display:none;"><span id="ligneInfos"></span></div>
@@ -264,30 +285,34 @@
    Fichier unique et autonome : aucun serveur, aucune librairie externe,
    aucune connexion nécessaire. Tout se passe sur le téléphone.
 
-   STRUCTURE DES DONNÉES (variable "etat", sauvegardée en localStorage) :
-     etat.produits  : [{ id, nom, prix, unite, rayon }]
-                      unite vaut "pièce", "kg" ou "L" ; prix = prix à
-                      l'unité, au kg ou au litre selon le cas.
-     etat.selection : { idProduit: true } si le produit est sur la liste
-                      de courses (coché en préparation)
-     etat.pris      : { idProduit: true } si l'article est dans le
-                      chariot (coché en magasin)
-     etat.mode      : "prep" (préparation) ou "courses" (en magasin)
-     etat.quantites : { idProduit: nombre } quantité voulue pour un
-                      produit de la liste (absent = 1). Pièces : entier ;
-                      kg ou L : par pas de 0,5. Le prix d'une ligne vaut
-                      prix × quantité, arrondi au centime.
-   Le catalogue (etat.produits) est la liste de tout ce qu'il peut
-   acheter, ce n'est PAS la liste de courses. En préparation, il coche
-   ce qu'il lui faut : ça forme sa liste, et le Total en bas est le
-   budget estimé de cette liste. En magasin, il ne voit que sa liste ;
-   cocher = mis dans le chariot, l'article reste visible barré.
-   « Fini les courses » retire de la liste tout ce qui a été pris ; le
-   reste y reste pour la prochaine fois (sa quantité revient à 1 quand
-   il est retiré). Sur chaque ligne de la liste : [−] quantité [+] ;
-   toucher la quantité ouvre le clavier pour la taper directement.
-     etat.magasin   : titre affiché en haut de la liste
-                      (par exemple "Mes courses")
+   STRUCTURE DES DONNÉES (variable "etat", sauvegardée en localStorage
+   sous la clé "coursesBudgetV2") :
+     etat.listes : une liste par magasin, indépendantes les unes des autres :
+       { id, nom,                  nom = titre affiché (ex. "Mes courses")
+         produits:  [{ id, nom, prix, unite, rayon }]   le catalogue du magasin ;
+                    unite vaut "pièce", "kg" ou "L" ; prix = prix à l'unité,
+                    au kg ou au litre selon le cas,
+         selection: { idProduit: true }   produit sur la liste de courses,
+         quantites: { idProduit: nombre } quantité voulue (absent = 1) ;
+                    pièces : entier ; kg ou L : par pas de 0,5,
+         pris:      { idProduit: nombre } quantité déjà dans le panier }
+     etat.active : id de la liste affichée en préparation (onglets)
+     etat.mode   : "prep" (préparation) ou "courses" (en magasin)
+   Le catalogue est tout ce qu'on peut acheter dans ce magasin, ce n'est
+   PAS la liste de courses. En préparation, on coche ce qu'il faut : ça
+   forme la liste ; avec deux listes ou plus, des onglets permettent de
+   passer de l'une à l'autre. En magasin, toutes les listes s'affichent
+   l'une sous l'autre. Dans les deux modes, le Total en bas est celui de
+   toutes les listes. Cocher en magasin = tout est dans le panier (la
+   ligne reste visible, barrée). En préparation, un produit déjà dans le
+   panier l'indique (« Déjà dans le panier : 2 ») ; si on en ajoute après
+   coup, la ligne réapparaît en magasin avec « encore 1 à prendre ».
+   « Fini les courses » retire ce qui a été pris ; ce qui manque reste
+   pour la prochaine fois. Sur chaque ligne : [−] quantité [+] ; toucher
+   la quantité ouvre le clavier pour la taper directement.
+   L'ancienne version (une seule liste, clé "coursesBudgetV1", pris = true)
+   est convertie automatiquement au premier lancement ; l'ancienne clé est
+   gardée telle quelle comme copie de secours.
 
    THÈME (clé localStorage séparée "coursesTheme" : "clair" ou "sombre") :
      choisi dans ⚙️ Réglages > Affichage. Stocké à part de "etat" pour ne
@@ -300,11 +325,12 @@
    section "AFFICHAGE ET ACTIONS", les lectures de fichiers Excel/CSV dans
    la section "PARSEURS". Les noms de fonctions appelés depuis le HTML
    (afficher, importerProduits, ajouterProduit, exporterSauvegarde, basculerPris,
-   importerSauvegarde, nouvelleListe) ne doivent pas être renommés.
+   importerSauvegarde, viderListe, creerListe, changerListe...) ne doivent
+   pas être renommés sans changer aussi le HTML.
    ============================================================================ */
 
-var CLE_STOCKAGE = 'coursesBudgetV1';
-var etat = { produits: [], quantites: {}, pris: {}, selection: {}, aideVue: false, mode: 'prep', magasin: 'Mes courses' };
+var TITRE_DEFAUT = 'Mes courses';
+var etat = { listes: [], active: '', mode: 'prep', aideVue: false };
 
 /* Version publique : aucun catalogue pré-rempli. */
 var PRODUITS_DEFAUT = [];
@@ -632,28 +658,172 @@ function lignesEnProduits(lignes, prefixeId) {
 
 /* ============================ PERSISTANCE ================================== */
 
+/* Nouvelle clé (version 2 : plusieurs listes). L'ancienne clé n'est jamais
+   effacée : elle reste comme copie de secours de l'ancienne version. */
+var CLE_STOCKAGE = 'coursesBudgetV2';
+var CLE_ANCIENNE = 'coursesBudgetV1';
+
 function sauvegarder() {
   try { localStorage.setItem(CLE_STOCKAGE, JSON.stringify(etat)); } catch (e) { /* stockage plein ou bloqué : on continue sans planter */ }
+}
+
+function nouvelIdListe() { return 'l' + Date.now().toString(36) + Math.floor(Math.random() * 1000); }
+
+/* Remet une liste en bon état (données d'une ancienne version, d'une
+   sauvegarde ou d'un fichier abîmé) : identifiants sûrs et uniques, prix
+   numériques, quantités et panier cohérents. */
+function nettoyerListe(brute, nomParDefaut) {
+  brute = brute || {};
+  var L = {
+    id: /^[A-Za-z0-9_-]+$/.test(String(brute.id || '')) ? String(brute.id) : nouvelIdListe(),
+    nom: String(brute.nom || nomParDefaut || 'Liste').trim() || 'Liste',
+    produits: [], selection: {}, quantites: {}, pris: {}
+  };
+  var vus = {};
+  (Array.isArray(brute.produits) ? brute.produits : []).forEach(function (p, i) {
+    if (!p || typeof p !== 'object') return;
+    var nom = String(p.nom == null ? '' : p.nom).trim();
+    if (!nom) return;
+    var id = String(p.id == null ? '' : p.id);
+    if (!/^[A-Za-z0-9_-]+$/.test(id) || vus[id]) id = 'r' + Date.now().toString(36) + '_' + i;
+    vus[id] = true;
+    var prix = typeof p.prix === 'number' && isFinite(p.prix) && p.prix >= 0 ? p.prix : 0;
+    var unite = p.unite === 'kg' || p.unite === 'L' ? p.unite : 'pièce';
+    L.produits.push({ id: id, nom: nom, prix: prix, unite: unite, rayon: String(p.rayon || '') });
+  });
+  var selection = brute.selection || {}, quantites = brute.quantites || {}, pris = brute.pris || {};
+  L.produits.forEach(function (p) {
+    if (selection[p.id]) L.selection[p.id] = true;
+    var q = quantites[p.id];
+    if (typeof q === 'number' && isFinite(q) && q > 0 && q !== 1) L.quantites[p.id] = q;
+  });
+  L.produits.forEach(function (p) {
+    if (!L.selection[p.id]) return;
+    var v = pris[p.id];
+    /* Ancienne version : pris = true (tout pris). Nouvelle : quantité prise. */
+    var q = v === true ? qte(L, p.id) : (typeof v === 'number' && isFinite(v) && v > 0 ? v : 0);
+    if (q > 0) L.pris[p.id] = Math.min(q, qte(L, p.id));
+  });
+  return L;
+}
+
+/* Lit les données au format de l'ancienne version (une seule liste). */
+function depuisVersion1(donnees) {
+  return nettoyerListe({
+    id: 'l1', nom: donnees.magasin || TITRE_DEFAUT, produits: donnees.produits,
+    selection: donnees.selection, quantites: donnees.quantites, pris: donnees.pris
+  });
+}
+
+/* Lit les données au format actuel (plusieurs listes). */
+function depuisVersion2(donnees) {
+  var listes = [];
+  (Array.isArray(donnees.listes) ? donnees.listes : []).forEach(function (l, i) {
+    var L = nettoyerListe(l, 'Liste ' + (i + 1));
+    while (listes.some(function (x) { return x.id === L.id; })) L.id = nouvelIdListe();
+    listes.push(L);
+  });
+  return listes;
 }
 
 function charger() {
   /* Renvoie true si des données existaient déjà en mémoire. */
   try {
     var brut = localStorage.getItem(CLE_STOCKAGE);
-    if (!brut) return false;
-    var donnees = JSON.parse(brut);
-    if (donnees && Array.isArray(donnees.produits)) {
-      etat.produits = donnees.produits;
-      etat.quantites = donnees.quantites || {};
-      etat.pris = donnees.pris || {};
-      etat.selection = donnees.selection || {};
-      etat.aideVue = !!donnees.aideVue;
-      etat.mode = donnees.mode === 'courses' ? 'courses' : 'prep';
-      etat.magasin = donnees.magasin || 'Mes courses';
-      return true;
+    var donnees = brut ? JSON.parse(brut) : null;
+    if (donnees && Array.isArray(donnees.listes) && donnees.listes.length) {
+      etat.listes = depuisVersion2(donnees);
+      etat.active = donnees.active;
+    } else {
+      /* Première ouverture de cette version : on reprend l'ancienne liste. */
+      var ancien = localStorage.getItem(CLE_ANCIENNE);
+      donnees = ancien ? JSON.parse(ancien) : null;
+      if (!donnees || !Array.isArray(donnees.produits)) return false;
+      etat.listes = [depuisVersion1(donnees)];
     }
+    if (!etat.listes.length) return false;
+    etat.aideVue = !!donnees.aideVue;
+    etat.mode = donnees.mode === 'courses' ? 'courses' : 'prep';
+    if (!listeParId(etat.active)) etat.active = etat.listes[0].id;
+    sauvegarder();
+    return true;
   } catch (e) { /* données corrompues : on repart de zéro */ }
   return false;
+}
+
+/* ============================ LISTES ======================================= */
+
+function listeParId(lid) {
+  for (var i = 0; i < etat.listes.length; i++) if (etat.listes[i].id === lid) return etat.listes[i];
+  return null;
+}
+
+function listeActive() { return listeParId(etat.active) || etat.listes[0]; }
+
+function produitDe(L, pid) {
+  if (!L) return null;
+  for (var i = 0; i < L.produits.length; i++) if (L.produits[i].id === pid) return L.produits[i];
+  return null;
+}
+
+function nomListe(L) { return '« ' + L.nom + ' »'; }
+
+/* Onglet touché en préparation : on passe à cette liste. */
+function changerListe(lid) {
+  if (!listeParId(lid)) return;
+  etat.active = lid;
+  sauvegarder();
+  afficher();
+  window.scrollTo(0, 0);
+}
+
+/* ⚙️ > Nouvelle liste : un autre magasin, avec ses propres produits et prix. */
+async function creerListe() {
+  var nom = await saisir('Nom du nouveau magasin :', '');
+  if (nom === null) return;
+  nom = nom.trim();
+  if (!nom) return;
+  var source = listeActive();
+  var copier = false;
+  if (source && source.produits.length) {
+    copier = await demander('Reprendre les produits de ' + nomListe(source) + ' ?\n\n' +
+      'Tu pourras ensuite changer leurs prix ou en supprimer, sans toucher à ' + nomListe(source) + '.',
+      'Oui, les reprendre', 'Non, liste vide');
+  }
+  var L = nettoyerListe({ id: nouvelIdListe(), nom: nom, produits: copier ? source.produits.map(function (p) {
+    return { id: p.id, nom: p.nom, prix: p.prix, unite: p.unite, rayon: p.rayon };
+  }) : [] });
+  etat.listes.push(L);
+  etat.active = L.id;
+  etat.mode = 'prep';
+  sauvegarder();
+  afficher();
+  window.scrollTo(0, 0);
+}
+
+async function supprimerListe() {
+  var L = listeActive();
+  if (!L || etat.listes.length < 2) return;
+  if (!(await demander('Supprimer la liste ' + nomListe(L) + ' ?\n\nSes ' + L.produits.length +
+      ' produits et ses prix seront effacés. Les autres listes ne changent pas.', 'Supprimer'))) return;
+  etat.listes = etat.listes.filter(function (x) { return x.id !== L.id; });
+  etat.active = etat.listes[0].id;
+  sauvegarder();
+  afficher();
+}
+
+/* Le titre de la carte est le nom de la liste / du magasin. On le change
+   en le touchant (en préparation). */
+async function renommerListe() {
+  var L = listeActive();
+  if (!L) return;
+  var reponse = await saisir('Nom de la liste :', L.nom);
+  if (reponse === null) return;
+  reponse = reponse.trim();
+  if (!reponse) return;
+  L.nom = reponse;
+  sauvegarder();
+  afficher();
 }
 
 /* ============================ IMPORT PRODUITS ============================== */
@@ -662,6 +832,7 @@ async function importerProduits(champ) {
   var fichier = champ.files && champ.files[0];
   champ.value = '';
   if (!fichier) return;
+  var L = listeActive();
   var nomFichier = fichier.name.toLowerCase();
   try {
     var lignes;
@@ -681,17 +852,19 @@ async function importerProduits(champ) {
       await informer('Aucun produit trouvé dans ce fichier.\nVérifie qu\'il contient bien une colonne produit et une colonne prix.');
       return;
     }
-    if (etat.produits.length &&
-        !(await demander('Importer ' + nouveaux.length + ' produits et remplacer le catalogue actuel ?\nLa liste en cours sera effacée.', 'Importer'))) {
+    if (L.produits.length &&
+        !(await demander('Importer ' + nouveaux.length + ' produits dans ' + nomListe(L) + ' ?\n\n' +
+          'Ils remplacent les produits actuels de cette liste. Les autres listes ne changent pas.', 'Importer'))) {
       return;
     }
-    etat.produits = nouveaux;
-    etat.quantites = {};
-    etat.pris = {};
+    L.produits = nouveaux;
+    L.selection = {};
+    L.quantites = {};
+    L.pris = {};
     etat.mode = 'prep';
     sauvegarder();
     afficher();
-    await informer(nouveaux.length + ' produits importés. 🎉\nTu peux maintenant préparer ta liste.');
+    await informer(nouveaux.length + ' produits importés dans ' + nomListe(L) + '. 🎉\nTu peux maintenant préparer ta liste.');
   } catch (err) {
     await informer('Impossible de lire ce fichier.\n' + (err && err.message ? err.message : '') +
       '\n\nAstuce : dans Excel, "Enregistrer sous" au format CSV, puis importe le CSV.');
@@ -699,11 +872,14 @@ async function importerProduits(champ) {
 }
 
 async function ajouterProduit() {
-  var nom = await saisir('Nom du nouveau produit :', '');
+  var L = listeActive();
+  if (!L) return;
+  var question = etat.listes.length > 1 ? 'Nouveau produit dans ' + nomListe(L) + ' :' : 'Nom du nouveau produit :';
+  var nom = await saisir(question, '');
   if (nom === null) return;
   nom = nom.trim();
   if (!nom) return;
-  ouvrirEditeurPrix({ nouveauNom: nom }, 0, nom);
+  ouvrirEditeurPrix({ lid: L.id, nouveauNom: nom }, 0, nom);
 }
 
 /* ============================ SAUVEGARDE FICHIER ========================= */
@@ -715,8 +891,7 @@ function estIPhone() {
 
 function exporterSauvegarde() {
   var contenu = JSON.stringify({
-    application: 'courses-budget', version: 1,
-    produits: etat.produits, quantites: etat.quantites, pris: etat.pris, selection: etat.selection, magasin: etat.magasin
+    application: 'courses-budget', version: 2, active: etat.active, listes: etat.listes
   }, null, 2);
   /* iPhone : le téléchargement direct marche mal dans une appli d'écran
      d'accueil ; le menu Partager propose « Enregistrer dans Fichiers ». */
@@ -738,133 +913,205 @@ function exporterSauvegarde() {
   setTimeout(function () { URL.revokeObjectURL(lien.href); }, 4000);
 }
 
+/* Accepte les sauvegardes de l'ancienne version (une liste) et de la
+   nouvelle (plusieurs listes). Elles remplacent toutes les listes. */
 async function importerSauvegarde(champ) {
   var fichier = champ.files && champ.files[0];
   champ.value = '';
   if (!fichier) return;
+  var listes;
   try {
     var donnees = JSON.parse(await fichier.text());
-    if (!donnees || !Array.isArray(donnees.produits)) throw new Error('format');
-    etat.produits = donnees.produits;
-    etat.quantites = donnees.quantites || {};
-    etat.pris = donnees.pris || {};
-    etat.selection = donnees.selection || {};
-    etat.magasin = donnees.magasin || etat.magasin;
-    sauvegarder();
-    afficher();
-    await informer('Sauvegarde restaurée : ' + etat.produits.length + ' produits retrouvés.');
+    if (donnees && Array.isArray(donnees.listes)) listes = depuisVersion2(donnees);
+    else if (donnees && Array.isArray(donnees.produits)) listes = [depuisVersion1(donnees)];
+    if (!listes || !listes.length) throw new Error('format');
+    var active = donnees.active;
   } catch (e) {
     await informer('Ce fichier de sauvegarde n\'a pas pu être lu.');
+    return;
   }
+  var dejaRempli = etat.listes.some(function (L) { return L.produits.length; });
+  if (dejaRempli && !(await demander('Restaurer cette sauvegarde ?\n\nElle remplace toutes tes listes actuelles.', 'Restaurer'))) return;
+  etat.listes = listes;
+  etat.active = listes.some(function (L) { return L.id === active; }) ? active : listes[0].id;
+  sauvegarder();
+  afficher();
+  var nbProduits = listes.reduce(function (s, L) { return s + L.produits.length; }, 0);
+  await informer('Sauvegarde restaurée : ' + (listes.length > 1 ? pluriel(listes.length, 'liste', 'listes') + ', ' : '') +
+    nbProduits + ' produits retrouvés.');
 }
 
 /* ============================ AFFICHAGE ET ACTIONS ========================= */
 
-/* Un seul bouton pour passer de la préparation au magasin, et retour. */
 function formaterPrix(n) {
   /* Même présentation que l'ancienne application de l'utilisateur :
      deux décimales avec un point, sans symbole (ex. 1.79, 189.92). */
   return n.toFixed(2);
 }
 
-function produitParId(id) {
-  for (var i = 0; i < etat.produits.length; i++) {
-    if (etat.produits[i].id === id) return etat.produits[i];
-  }
-  return null;
-}
-
-/* ==================== QUANTITÉS ==================== */
+/* ==================== QUANTITÉS ET PANIER ==================== */
 
 /* Pas du [−]/[+] : 1 pour les pièces, 0,5 pour le kg et le litre. */
 function pasQte(p) { return p && p.unite !== 'pièce' ? 0.5 : 1; }
 
-function qte(id) {
-  var q = etat.quantites[id];
+function arrondiQte(q) { return Math.round(q * 1000) / 1000; }
+
+/* Quantité voulue (1 par défaut). */
+function qte(L, pid) {
+  var q = L.quantites[pid];
   return (typeof q === 'number' && isFinite(q) && q > 0) ? q : 1;
 }
 
-function formaterQte(q) { return (Math.round(q * 1000) / 1000).toString(); }
-
-function texteQte(p) {
-  var t = formaterQte(qte(p.id));
-  return p.unite === 'pièce' ? t : t + ' ' + p.unite;
+/* Quantité déjà mise dans le panier (0 si rien). */
+function qtePrise(L, pid) {
+  var q = L.pris[pid];
+  return (typeof q === 'number' && isFinite(q) && q > 0) ? Math.min(q, qte(L, pid)) : 0;
 }
 
+function toutPris(L, pid) { return qtePrise(L, pid) > 0 && qtePrise(L, pid) >= qte(L, pid); }
+
+function formaterQte(q) { return arrondiQte(q).toString(); }
+
+function avecUnite(p, q) { var t = formaterQte(q); return p.unite === 'pièce' ? t : t + ' ' + p.unite; }
+
 /* Prix d'une ligne de la liste, en centimes (évite les erreurs d'arrondi). */
-function centimesLigne(p) { return Math.round(p.prix * qte(p.id) * 100); }
+function centimesLigne(L, p) { return Math.round(p.prix * qte(L, p.id) * 100); }
+function centimesPris(L, p) { return Math.round(p.prix * qtePrise(L, p.id) * 100); }
+
+function attrIds(L, p) { return '\'' + L.id + '\', \'' + p.id + '\''; }
 
 /* [−] 2 [+] × 1.79 : sur sa propre ligne, sous le nom, pour les produits
    de la liste (les trois boutons restent côte à côte même sur un petit écran). */
-function htmlQte(p) {
-  var q = qte(p.id);
-  var id = p.id;
+function htmlQte(L, p) {
+  var q = qte(L, p.id);
+  var ids = attrIds(L, p);
   return '<div class="ligne-qte">' +
-    '<button class="btn-qte" aria-label="Moins" onclick="changerQte(\'' + id + '\', -1)"' +
+    '<button class="btn-qte" aria-label="Moins" onclick="changerQte(' + ids + ', -1)"' +
       (q <= pasQte(p) ? ' disabled' : '') + '>−</button>' +
-    '<button class="val-qte" aria-label="Quantité : toucher pour la taper" onclick="saisirQte(\'' + id + '\')">' +
-      echapperHtml(texteQte(p)) + '</button>' +
-    '<button class="btn-qte" aria-label="Plus" onclick="changerQte(\'' + id + '\', 1)">+</button>' +
+    '<button class="val-qte" aria-label="Quantité : toucher pour la taper" onclick="saisirQte(' + ids + ')">' +
+      echapperHtml(avecUnite(p, q)) + '</button>' +
+    '<button class="btn-qte" aria-label="Plus" onclick="changerQte(' + ids + ', 1)">+</button>' +
     (q !== 1 ? '<span class="detail-qte">× ' + formaterPrix(p.prix) + '</span>' : '') +
     '</div>';
 }
 
-/* Met à jour une seule ligne (quantité et prix) sans tout réafficher,
-   pour ne pas perdre sa place dans la liste. */
-function majLigne(id) {
-  var p = produitParId(id);
-  var ligne = document.querySelector('.produit[data-id="' + CSS.escape(id) + '"]');
-  if (!p || !ligne) return;
-  var ancienne = ligne.querySelector('.ligne-qte');
-  if (ancienne) ancienne.remove();
-  var surListe = !!etat.selection[id];
-  if (surListe) ligne.insertAdjacentHTML('beforeend', htmlQte(p));
-  ligne.querySelector('.ligne-total').textContent =
-    formaterPrix((surListe ? centimesLigne(p) : Math.round(p.prix * 100)) / 100);
+/* Ce qui est déjà dans le panier, pour ne pas reprendre un article à
+   l'aveugle. En préparation : toujours affiché dès qu'il y a quelque chose
+   dans le panier. En magasin : seulement s'il en manque encore. */
+function htmlPanier(L, p, enMagasin) {
+  var pris = qtePrise(L, p.id);
+  if (!pris) return '';
+  var reste = arrondiQte(qte(L, p.id) - pris);
+  var texte;
+  if (reste <= 0) {
+    if (enMagasin) return '';
+    texte = '🛒 Déjà dans le panier : ' + avecUnite(p, pris);
+  } else {
+    texte = '🛒 Déjà ' + avecUnite(p, pris) + ' dans le panier · encore ' + avecUnite(p, reste) + ' à prendre';
+  }
+  return '<div class="ligne-panier"><span class="' + (reste > 0 ? 'partiel' : '') + '">' + echapperHtml(texte) + '</span></div>';
 }
 
-function changerQte(id, sens) {
-  var p = produitParId(id);
+function htmlLigne(L, p, enMagasin) {
+  var ids = attrIds(L, p);
+  var cle = echapperHtml(L.id + ':' + p.id);
+  if (!enMagasin) {
+    /* PREPARATION : tout le catalogue de la liste. Cocher un produit le
+       met sur la liste de courses. */
+    var choisi = !!L.selection[p.id];
+    return '<div class="produit' + (choisi ? ' choisi' : '') + '" data-cle="' + cle + '">' +
+      '<input type="checkbox" class="coche" aria-label="Sur la liste"' + (choisi ? ' checked' : '') +
+      ' onchange="basculerSelection(' + ids + ', this)">' +
+      '<div class="info"><div class="nom" onclick="renommerProduit(' + ids + ')">' + echapperHtml(p.nom) + '</div></div>' +
+      '<div class="ligne-total" onclick="modifierPrix(' + ids + ')">' +
+      formaterPrix((choisi ? centimesLigne(L, p) : Math.round(p.prix * 100)) / 100) + '</div>' +
+      (choisi ? htmlQte(L, p) + htmlPanier(L, p, false) : '') +
+      '</div>';
+  }
+  /* EN MAGASIN : cocher = dans le chariot ; l'article reste visible, barré. */
+  var complet = toutPris(L, p.id);
+  return '<div class="produit' + (complet ? ' pris' : '') + '" data-cle="' + cle + '">' +
+    '<input type="checkbox" class="coche" aria-label="Dans le panier"' + (complet ? ' checked' : '') +
+    ' onchange="basculerPris(' + ids + ', this)">' +
+    '<div class="info"><div class="nom">' + echapperHtml(p.nom) + '</div></div>' +
+    '<div class="ligne-total">' + formaterPrix(centimesLigne(L, p) / 100) + '</div>' +
+    htmlQte(L, p) + htmlPanier(L, p, true) +
+    '</div>';
+}
+
+/* Met à jour une seule ligne sans tout réafficher, pour ne pas perdre sa
+   place dans la liste. */
+function majLigne(lid, pid) {
+  var L = listeParId(lid), p = produitDe(L, pid);
+  var ligne = document.querySelector('.produit[data-cle="' + CSS.escape(lid + ':' + pid) + '"]');
+  if (!p || !ligne) return;
+  ligne.outerHTML = htmlLigne(L, p, etat.mode === 'courses');
+}
+
+function changerQte(lid, pid, sens) {
+  var L = listeParId(lid), p = produitDe(L, pid);
   if (!p) return;
   var pas = pasQte(p);
-  var q = Math.round((qte(id) + sens * pas) * 1000) / 1000;
+  var q = arrondiQte(qte(L, pid) + sens * pas);
   if (q < pas) q = pas;
-  if (q === 1) delete etat.quantites[id]; else etat.quantites[id] = q;
+  ecrireQte(L, pid, q);
   sauvegarder();
-  majLigne(id);
+  majLigne(lid, pid);
   majTotaux();
 }
 
+/* Quantité voulue ; si elle descend sous ce qui est déjà dans le panier,
+   le panier suit (on suppose qu'on en repose). */
+function ecrireQte(L, pid, q) {
+  if (q === 1) delete L.quantites[pid]; else L.quantites[pid] = q;
+  if (L.pris[pid] && L.pris[pid] > q) L.pris[pid] = q;
+}
+
 /* Toucher la quantité : le clavier s'ouvre pour la taper (ex. 12). */
-function saisirQte(id) {
-  var p = produitParId(id);
+function saisirQte(lid, pid) {
+  var L = listeParId(lid), p = produitDe(L, pid);
   if (!p) return;
-  ouvrirEditeurPrix({ quantite: id }, qte(id), 'Quantité — ' + p.nom, formaterQte(qte(id)));
+  ouvrirEditeurPrix({ lid: lid, quantite: pid }, qte(L, pid), 'Quantité — ' + p.nom, formaterQte(qte(L, pid)));
+}
+
+/* Totaux de toutes les listes (en centimes), et sous-totaux par liste. */
+function calculerTotaux() {
+  var r = { total: 0, pris: 0, nb: 0, parListe: {} };
+  etat.listes.forEach(function (L) {
+    var s = 0;
+    L.produits.forEach(function (p) {
+      if (!L.selection[p.id]) return;
+      r.nb++;
+      s += centimesLigne(L, p);
+      r.pris += centimesPris(L, p);
+    });
+    r.parListe[L.id] = s;
+    r.total += s;
+  });
+  return r;
 }
 
 function majTotaux() {
-  var total = 0, prisTotal = 0, nb = 0; /* en centimes */
-  etat.produits.forEach(function (p) {
-    if (etat.selection[p.id]) {
-      nb++;
-      var c = centimesLigne(p);
-      total += c;
-      if (etat.pris[p.id]) prisTotal += c;
-    }
+  var t = calculerTotaux();
+  var plusieurs = etat.listes.length > 1;
+  $('libelleTotal').textContent = plusieurs ? 'Total des ' + etat.listes.length + ' listes' : 'Total';
+  $('totEstime').textContent = formaterPrix(t.total / 100);
+  etat.listes.forEach(function (L) {
+    var el = document.getElementById('sous-' + L.id);
+    if (el) el.textContent = formaterPrix(t.parListe[L.id] / 100);
   });
-  $('totEstime').textContent = formaterPrix(total / 100);
   var enMagasin = etat.mode === 'courses';
   /* En magasin seulement : Pris et Reste, chacun sur sa ligne. */
   $('lignePris').style.display = enMagasin ? 'flex' : 'none';
   $('ligneReste').style.display = enMagasin ? 'flex' : 'none';
   if (enMagasin) {
-    $('totPris').textContent = formaterPrix(prisTotal / 100);
-    $('totReste').textContent = formaterPrix((total - prisTotal) / 100);
+    $('totPris').textContent = formaterPrix(t.pris / 100);
+    $('totReste').textContent = formaterPrix((t.total - t.pris) / 100);
   }
   var texte = '';
   if (!enMagasin && !etat.aideVue) {
-    /* Le seul texte d'aide, montre une unique fois au premier lancement. */
-    if (nb === 0) texte = 'Coche ce qu\'il faut acheter.';
+    /* Le seul texte d'aide, montré une unique fois au premier lancement. */
+    if (t.nb === 0) texte = 'Coche ce qu\'il faut acheter.';
     etat.aideVue = true;
     sauvegarder();
   }
@@ -872,69 +1119,73 @@ function majTotaux() {
   $('ligneAide').style.display = texte ? 'flex' : 'none';
 }
 
+function trier(L) {
+  return L.produits.slice().sort(function (a, b) { return a.nom.localeCompare(b.nom, 'fr'); });
+}
+
 function afficher() {
   fermerReglages();
-  $('titreMagasin').textContent = etat.magasin || 'Courses';
   var modeCourses = etat.mode === 'courses';
+  var plusieurs = etat.listes.length > 1;
   var btnMode = $('btnMode');
   btnMode.textContent = modeCourses ? '📝 Retour à la préparation' : '🛒 Aller au magasin';
   btnMode.classList.toggle('actif', modeCourses);
   $('zoneFin').style.display = modeCourses ? 'block' : 'none';
-  var liste = $('liste');
+  var t = calculerTotaux();
 
-  if (!etat.produits.length) {
-    liste.innerHTML = '<div class="vide">Aucun produit.<br><br>' +
-      'Ajoute-en avec le ＋ en haut.<br><br>Ou, dans ⚙️ Réglages : importe ton fichier Excel, ou restaure une sauvegarde.</div>';
-    majTotaux();
-    return;
+  /* Onglets : en préparation, dès qu'il y a au moins deux listes. */
+  var onglets = '';
+  if (!modeCourses && plusieurs) {
+    etat.listes.forEach(function (L) {
+      var actif = L.id === listeActive().id;
+      onglets += '<button class="onglet' + (actif ? ' actif' : '') + '" aria-pressed="' + actif + '" ' +
+        'onclick="changerListe(\'' + L.id + '\')">' +
+        '<span class="o-nom">' + echapperHtml(L.nom) + '</span>' +
+        '<span class="o-total" id="sous-' + L.id + '">' + formaterPrix(t.parListe[L.id] / 100) + '</span></button>';
+    });
   }
+  $('onglets').innerHTML = onglets;
+  $('onglets').style.display = onglets ? 'flex' : 'none';
 
-  var produitsTries = etat.produits.slice().sort(function (a, b) { return a.nom.localeCompare(b.nom, 'fr'); });
   var html = '';
-
   if (!modeCourses) {
-    /* PREPARATION : tout le catalogue, c'est-a-dire tout ce qu'il peut
-       acheter. Cocher un produit le met sur la liste de courses. */
-    produitsTries.forEach(function (p) {
-      var choisi = !!etat.selection[p.id];
-      html += '<div class="produit' + (choisi ? ' choisi' : '') + '" data-id="' + echapperHtml(p.id) + '">' +
-        '<input type="checkbox" class="coche"' + (choisi ? ' checked' : '') +
-        ' onchange="basculerSelection(\'' + p.id + '\', this)">' +
-        '<div class="info"><div class="nom" onclick="renommerProduit(\'' + p.id + '\')">' + echapperHtml(p.nom) + '</div></div>' +
-        '<div class="ligne-total" onclick="modifierPrix(\'' + p.id + '\')">' +
-        formaterPrix((choisi ? centimesLigne(p) : Math.round(p.prix * 100)) / 100) + '</div>' +
-        (choisi ? htmlQte(p) : '') +
-        '</div>';
-    });
-  } else {
-    /* EN MAGASIN : seulement la liste de courses. Cocher = dans le
-       chariot ; l'article reste visible, barre, totaux toujours en bas. */
-    var selection = produitsTries.filter(function (p) { return etat.selection[p.id]; });
-    if (!selection.length) {
-      html = '<div class="vide">Ta liste est vide.<br><br>Coche tes produits en préparation.</div>';
+    var L = listeActive();
+    var corps = '';
+    if (!L.produits.length) {
+      corps = '<div class="vide">Aucun produit.<br><br>' +
+        'Ajoute-en avec le ＋ en haut.<br><br>Ou, dans ⚙️ Réglages : importe ton fichier Excel, ou restaure une sauvegarde.</div>';
+    } else {
+      trier(L).forEach(function (p) { corps += htmlLigne(L, p, false); });
     }
-    selection.forEach(function (p) {
-      var coche = !!etat.pris[p.id];
-      html += '<div class="produit' + (coche ? ' pris' : '') + '" data-id="' + echapperHtml(p.id) + '">' +
-        '<input type="checkbox" class="coche"' + (coche ? ' checked' : '') +
-        ' onchange="basculerPris(\'' + p.id + '\', this)">' +
-        '<div class="info"><div class="nom">' + echapperHtml(p.nom) + '</div></div>' +
-        '<div class="ligne-total">' + formaterPrix(centimesLigne(p) / 100) + '</div>' +
-        htmlQte(p) +
-        '</div>';
+    html = '<div class="carte"><div class="carte-entete"><div class="carte-titre" id="titreMagasin" onclick="renommerListe()">' +
+      echapperHtml(L.nom) + '</div></div><div class="filet-or"></div><main class="liste">' + corps + '</main></div>';
+  } else {
+    /* EN MAGASIN : toutes les listes l'une au-dessus de l'autre, seulement
+       ce qu'il faut acheter. */
+    etat.listes.forEach(function (L) {
+      var achats = trier(L).filter(function (p) { return L.selection[p.id]; });
+      if (!achats.length) return;
+      var corps = '';
+      achats.forEach(function (p) { corps += htmlLigne(L, p, true); });
+      html += '<div class="carte"><div class="carte-entete"><div class="carte-titre">' + echapperHtml(L.nom) + '</div>' +
+        (plusieurs ? '<div class="carte-sous-total" id="sous-' + L.id + '">' + formaterPrix(t.parListe[L.id] / 100) + '</div>' : '') +
+        '</div><div class="filet-or"></div><main class="liste">' + corps + '</main></div>';
     });
+    if (!html) {
+      html = '<div class="carte"><div class="vide">Ta liste est vide.<br><br>Coche tes produits en préparation.</div></div>';
+    }
   }
-  liste.innerHTML = html;
+  $('cartes').innerHTML = html;
   majTotaux();
 }
 
-/* En magasin : cocher met à jour la ligne et les totaux sans tout
-   réafficher, pour ne pas perdre sa place dans la liste. */
-function basculerPris(id, caseACocher) {
-  if (caseACocher.checked) { etat.pris[id] = true; } else { delete etat.pris[id]; }
-  var ligne = caseACocher.closest('.produit');
-  if (ligne) ligne.classList.toggle('pris', caseACocher.checked);
+/* En magasin : cocher = tout est pris ; décocher = rien n'est pris. */
+function basculerPris(lid, pid, caseACocher) {
+  var L = listeParId(lid);
+  if (!L) return;
+  if (caseACocher.checked) L.pris[pid] = qte(L, pid); else delete L.pris[pid];
   sauvegarder();
+  majLigne(lid, pid);
   majTotaux();
 }
 
@@ -946,37 +1197,59 @@ function basculerMode() {
   afficher();
 }
 
-/* Preparation : cocher met le produit sur la liste de courses (ou l'en
-   retire, et dans ce cas il sort aussi du chariot). Mise a jour de la
-   ligne et des totaux sans reafficher toute la liste. */
-function basculerSelection(id, caseACocher) {
-  if (caseACocher.checked) { etat.selection[id] = true; }
-  else { delete etat.selection[id]; delete etat.pris[id]; delete etat.quantites[id]; }
-  var ligne = caseACocher.closest('.produit');
-  if (ligne) ligne.classList.toggle('choisi', caseACocher.checked);
+/* Préparation : cocher met le produit sur la liste de courses ; décocher
+   l'en retire (et du panier, après confirmation s'il y était déjà). */
+async function basculerSelection(lid, pid, caseACocher) {
+  var L = listeParId(lid), p = produitDe(L, pid);
+  if (!p) return;
+  if (caseACocher.checked) {
+    L.selection[pid] = true;
+  } else {
+    var pris = qtePrise(L, pid);
+    if (pris && !(await demander('« ' + p.nom + ' » est déjà dans le panier (' + avecUnite(p, pris) + ').\n\n' +
+        'Le retirer quand même de la liste ?', 'Retirer', 'Garder'))) {
+      caseACocher.checked = true;
+      return;
+    }
+    delete L.selection[pid]; delete L.pris[pid]; delete L.quantites[pid];
+  }
   sauvegarder();
-  majLigne(id);
+  majLigne(lid, pid);
   majTotaux();
 }
 
-/* Fini les courses : tout ce qui est dans le chariot (coche en magasin)
-   sort de la liste, c'est achete. Ce qui n'a pas ete pris reste sur la
-   liste pour la prochaine fois. */
+/* Fini les courses : ce qui est entièrement dans le chariot sort de la
+   liste ; s'il en manque, seul le reste à prendre reste sur la liste pour
+   la prochaine fois. Toutes les listes en même temps. */
 async function finirCourses() {
-  var nbPris = etat.produits.filter(function (p) { return etat.pris[p.id] && etat.selection[p.id]; }).length;
+  var nbPris = 0;
+  etat.listes.forEach(function (L) {
+    L.produits.forEach(function (p) { if (L.selection[p.id] && qtePrise(L, p.id)) nbPris++; });
+  });
   if (!nbPris) {
     await informer('Aucun article n\'est coché.\n\nCoche d\'abord les articles mis dans le chariot, puis touche « Fini les courses ».');
     return;
   }
   if (!(await demander('Fini les courses ?\n\n' + pluriel(nbPris, 'article pris sera retiré', 'articles pris seront retirés') + ' de la liste.',
       'Oui, fini', 'Pas encore'))) return;
-  etat.produits.forEach(function (p) {
-    if (etat.pris[p.id]) { delete etat.pris[p.id]; delete etat.selection[p.id]; delete etat.quantites[p.id]; }
+  var retires = 0, reste = 0;
+  etat.listes.forEach(function (L) {
+    L.produits.forEach(function (p) {
+      if (!L.selection[p.id]) return;
+      var pris = qtePrise(L, p.id);
+      var manque = arrondiQte(qte(L, p.id) - pris);
+      if (pris && manque <= 0) {
+        delete L.selection[p.id]; delete L.quantites[p.id]; retires++;
+      } else {
+        if (pris) ecrireQte(L, p.id, manque);
+        reste++;
+      }
+      delete L.pris[p.id];
+    });
   });
   sauvegarder();
   afficher();
-  var reste = etat.produits.filter(function (p) { return etat.selection[p.id]; }).length;
-  await informer('✅ Courses terminées.\n\n' + pluriel(nbPris, 'article retiré', 'articles retirés') + ' de la liste.' +
+  await informer('✅ Courses terminées.\n\n' + pluriel(retires, 'article retiré', 'articles retirés') + ' de la liste.' +
     (reste ? '\n' + pluriel(reste, 'article reste', 'articles restent') + ' pour la prochaine fois.' : ''));
 }
 
@@ -993,8 +1266,8 @@ var valeurPrecedentePrix = null;
 var repartirSaisiePrix = false;
 
 /* Le même clavier sert pour les prix et pour les quantités :
-   cible = { id } (prix), { nouveauNom } (nouveau produit) ou { quantite: id }.
-   texteInitial, s'il est donné, remplace l'affichage « 0.00 ». */
+   cible = { lid, id } (prix), { lid, nouveauNom } (nouveau produit) ou
+   { lid, quantite: id }. texteInitial, s'il est donné, remplace « 0.00 ». */
 function ouvrirEditeurPrix(cible, prixInitial, nomAffiche, texteInitial) {
   editionPrix = cible;
   saisiePrix = texteInitial != null ? String(texteInitial) : (prixInitial || 0).toFixed(2);
@@ -1006,13 +1279,13 @@ function ouvrirEditeurPrix(cible, prixInitial, nomAffiche, texteInitial) {
   majAffichagePrix();
 }
 
-function modifierPrix(id) {
-  var p = produitParId(id);
+function modifierPrix(lid, pid) {
+  var L = listeParId(lid), p = produitDe(L, pid);
   if (!p) return;
   /* Avec une quantité, la ligne montre le total : on précise que le
      clavier modifie le prix d'UN article. */
-  var titre = etat.selection[id] && qte(id) !== 1 ? 'Prix à l\'unité — ' + p.nom : p.nom;
-  ouvrirEditeurPrix({ id: id }, p.prix, titre);
+  var titre = L.selection[pid] && qte(L, pid) !== 1 ? 'Prix à l\'unité — ' + p.nom : p.nom;
+  ouvrirEditeurPrix({ lid: lid, id: pid }, p.prix, titre);
 }
 
 function majAffichagePrix() {
@@ -1077,20 +1350,20 @@ function fermerPrix() {
 async function enregistrerPrix() {
   if (!editionPrix) return;
   resoudreSaisiePrix();
+  var L = listeParId(editionPrix.lid);
+  if (!L) { fermerPrix(); return; }
   if (editionPrix.quantite) {
     var idQ = editionPrix.quantite;
-    var pQ = produitParId(idQ);
+    var pQ = produitDe(L, idQ);
     var q = nombreSaisiePrix();
-    q = pQ && pQ.unite === 'pièce' ? Math.round(q) : Math.round(q * 1000) / 1000;
+    q = pQ && pQ.unite === 'pièce' ? Math.round(q) : arrondiQte(q);
     fermerPrix();
     if (!pQ) return;
     if (!isFinite(q) || q <= 0) {
       if (!(await demander('Retirer « ' + pQ.nom + ' » de la liste ?', 'Retirer'))) return;
-      delete etat.selection[idQ]; delete etat.pris[idQ]; delete etat.quantites[idQ];
-    } else if (q === 1) {
-      delete etat.quantites[idQ];
+      delete L.selection[idQ]; delete L.pris[idQ]; delete L.quantites[idQ];
     } else {
-      etat.quantites[idQ] = q;
+      ecrireQte(L, idQ, q);
     }
     sauvegarder();
     afficher();
@@ -1099,27 +1372,17 @@ async function enregistrerPrix() {
   var prix = Math.round(nombreSaisiePrix() * 100) / 100;
   if (!isFinite(prix) || prix < 0) prix = 0;
   if (editionPrix.id) {
-    var p = produitParId(editionPrix.id);
+    var p = produitDe(L, editionPrix.id);
     if (p) p.prix = prix;
   } else if (editionPrix.nouveauNom) {
-    etat.produits.push({ id: 'p' + Date.now(), nom: editionPrix.nouveauNom, prix: prix, unite: 'pièce', rayon: '' });
+    var nouvelId = 'p' + Date.now().toString(36);
+    L.produits.push({ id: nouvelId, nom: editionPrix.nouveauNom, prix: prix, unite: 'pièce', rayon: '' });
+    /* Ajouté en magasin : il est pour maintenant, donc directement sur la liste. */
+    if (etat.mode === 'courses') L.selection[nouvelId] = true;
   }
   fermerPrix();
   sauvegarder();
   afficher();
-}
-
-/* Le titre en haut de la carte est le nom de la liste / du magasin,
-   comme dans l'ancienne application (ex. « Mes courses »).
-   On le change en le touchant. */
-async function renommerMagasin() {
-  var reponse = await saisir('Titre de la liste :', etat.magasin || 'Courses');
-  if (reponse === null) return;
-  reponse = reponse.trim();
-  if (!reponse) return;
-  etat.magasin = reponse;
-  $('titreMagasin').textContent = reponse;
-  sauvegarder();
 }
 
 /* ==================== THÈME CLAIR / SOMBRE ==================== */
@@ -1148,9 +1411,18 @@ function choisirTheme(theme) {
   appliquerTheme(theme);
 }
 
-/* Boutons ＋ et ⚙️ de la barre du haut : ils ouvrent le panneau du bas. */
+/* Bouton ⚙️ : les actions sur « cette liste » portent le nom de la liste
+   affichée en préparation. */
 function ouvrirReglages() {
+  var L = listeActive();
+  var plusieurs = etat.listes.length > 1;
+  var cible = plusieurs ? ' ' + nomListe(L) : '';
+  $('btnImporter').textContent = '📥 Importer un fichier' + (plusieurs ? ' dans ' + nomListe(L) : '');
+  $('btnVider').textContent = '🗑 Vider la liste' + cible;
+  $('btnDefaut').textContent = '↩️ Restaurer les produits par défaut' + (plusieurs ? ' dans ' + nomListe(L) : '');
   $('btnDefaut').style.display = PRODUITS_DEFAUT.length ? '' : 'none';
+  $('btnSupprimerListe').textContent = '❌ Supprimer la liste' + cible;
+  $('btnSupprimerListe').style.display = plusieurs ? '' : 'none';
   $('fondReglages').style.display = 'block';
 }
 
@@ -1158,54 +1430,57 @@ function fermerReglages() {
   $('fondReglages').style.display = 'none';
 }
 
-/* Modifications sur place, sans passer par un écran de réglages :
-   toucher le nom d'un produit propose de le renommer. */
-async function renommerProduit(id) {
-  var p = produitParId(id);
+/* Toucher le nom d'un produit propose de le renommer. */
+async function renommerProduit(lid, pid) {
+  var L = listeParId(lid), p = produitDe(L, pid);
   if (!p) return;
   var reponse = await saisir('Nom du produit\n(tout effacer = supprimer le produit) :', p.nom);
   if (reponse === null) return;
   reponse = reponse.trim();
-  if (!reponse) { await supprimerProduit(id); return; }
+  if (!reponse) { await supprimerProduit(lid, pid); return; }
   p.nom = reponse;
   sauvegarder();
   afficher();
 }
 
-async function supprimerProduit(id) {
-  var p = produitParId(id);
+async function supprimerProduit(lid, pid) {
+  var L = listeParId(lid), p = produitDe(L, pid);
   if (!p) return;
   if (!(await demander('Supprimer « ' + p.nom + ' » de la liste des produits ?', 'Supprimer'))) return;
-  etat.produits = etat.produits.filter(function (x) { return x.id !== id; });
-  delete etat.quantites[id];
-  delete etat.pris[id];
-  delete etat.selection[id];
+  L.produits = L.produits.filter(function (x) { return x.id !== pid; });
+  delete L.quantites[pid];
+  delete L.pris[pid];
+  delete L.selection[pid];
   sauvegarder();
   afficher();
 }
 
-/* Restaurer la liste par défaut : le catalogue redevient celui
-   d'origine (les 70 produits pré-chargés avec leurs prix vérifiés).
-   Copie profonde pour ne jamais modifier le modèle d'origine. */
+/* Restaurer les produits par défaut dans la liste affichée : son catalogue
+   redevient celui d'origine (les 70 produits pré-chargés avec leurs prix
+   vérifiés). Copie pour ne jamais modifier le modèle d'origine. */
 async function restaurerDefaut() {
   if (!PRODUITS_DEFAUT.length) return;
-  if (!(await demander('Restaurer la liste par défaut ?\n\nLe catalogue redevient celui d\'origine : 70 produits avec leurs prix.\nTes ajouts et modifications de produits seront perdus.', 'Restaurer'))) return;
-  etat.produits = PRODUITS_DEFAUT.map(function (p) {
+  var L = listeActive();
+  if (!(await demander('Restaurer les produits par défaut dans ' + nomListe(L) + ' ?\n\n' +
+      'Son catalogue redevient celui d\'origine : 70 produits avec leurs prix.\nTes ajouts et modifications de produits dans cette liste seront perdus.', 'Restaurer'))) return;
+  L.produits = PRODUITS_DEFAUT.map(function (p) {
     return { id: p.id, nom: p.nom, prix: p.prix, unite: p.unite, rayon: p.rayon };
   });
-  etat.selection = {};
-  etat.pris = {};
-  etat.quantites = {};
+  L.selection = {};
+  L.pris = {};
+  L.quantites = {};
   etat.mode = 'prep';
   sauvegarder();
   afficher();
 }
 
-async function nouvelleListe() {
-  if (!(await demander('Vider la liste ?\nTout sera désélectionné et décoché.', 'Vider'))) return;
-  etat.selection = {};
-  etat.pris = {};
-  etat.quantites = {};
+async function viderListe() {
+  var L = listeActive();
+  if (!(await demander('Vider la liste' + (etat.listes.length > 1 ? ' ' + nomListe(L) : '') +
+      ' ?\nTout sera désélectionné et décoché.', 'Vider'))) return;
+  L.selection = {};
+  L.pris = {};
+  L.quantites = {};
   etat.mode = 'prep';
   sauvegarder();
   afficher();
@@ -1216,7 +1491,8 @@ async function nouvelleListe() {
 if (!charger()) {
   /* Aucune mémoire : premier lancement, on pré-remplit avec le catalogue
      actuel du magasin (PRODUITS_DEFAUT ci-dessus). */
-  etat.produits = PRODUITS_DEFAUT.slice();
+  etat.listes = [nettoyerListe({ id: 'l1', nom: TITRE_DEFAUT, produits: PRODUITS_DEFAUT })];
+  etat.active = 'l1';
   sauvegarder();
 }
 appliquerTheme(themeEnregistre());

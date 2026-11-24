@@ -3,7 +3,7 @@
    copie gardée, et on va chercher la nouvelle version en arrière-plan ;
    une mise à jour apparaît donc à l'ouverture suivante.
    Changer VERSION à chaque publication pour nettoyer les anciennes copies. */
-var VERSION = '1.4';
+var VERSION = '1.5';
 var CACHE = 'mes-courses-' + VERSION;
 var FICHIERS = ['./', 'index.html', 'manifest.webmanifest', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'];
 
