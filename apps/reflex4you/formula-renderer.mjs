@@ -522,6 +522,9 @@ function nodeToLatex(node, parentPrec = 0, options = {}) {
 
   switch (node.kind) {
     case 'Const':
+      if (node.builtinConstant === 'pi') {
+        return '\pi';
+      }
       if (identifierHighlights(node).length && node.re === 0 && (node.im === 1 || node.im === -1)) {
         const letter = String(identifierHighlights(node)[0]?.letter || 'i')[0] || 'i';
         const rendered = `{\\Huge ${escapeLatexTextChar(letter.toUpperCase())}}`;

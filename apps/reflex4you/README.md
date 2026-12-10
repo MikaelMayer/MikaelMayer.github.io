@@ -275,6 +275,8 @@ and built-in helpers:
 - **3D rotations (SU(2))**: `QA`, `QB` (device), `RA`, `RB` (trackball).
 - **Literals:** `1.25`, `-3.5`, `2+3i`, `0,1`, `i`, `-i`, `j`
   (for `-1/2 + sqrt(3)/2 i`).
+- **Constants:** `pi` (π to full double precision). It is not reserved:
+  `set pi = 3 in ...` or a parameter named `pi` overrides it.
 - **Operators:** `+`, `-`, `*`, `/`, power (`^` with integer exponents),
   composition (`o(f, g)` or `f $ g`), repeated composition (`oo(f, n)` or
   `f $$ n`).
@@ -387,11 +389,45 @@ let step(k, s) = s + k^4 in
 repeat 10 from 0 by step
 
 # Truncated exp series (n terms): sum z^i / i! for i=0..n-1
-# Registers: (sum, term). z is captured from the outer scope (no register needed).
-let fsum(k, sum, term) = sum + term in
-let fterm(k, sum, term) = term * z / (k + 1) in
+# Registers: (acc, term). z is captured from the outer scope (no register needed).
+let fsum(k, acc, term) = acc + term in
+let fterm(k, acc, term) = term * z / (k + 1) in
 repeat 12 from 0, 1 by fsum, fterm
 ```
+
+## Precision mode (`#precision-mode`)
+
+GPUs compute in 32-bit floats: about 7 significant digits. Zoom in far enough
+(a view narrower than about `1e-5` around a point of size ~100) and
+neighbouring pixels get the same `z`: the picture turns into flat colours or
+blocks. Put this header on the first lines of the formula (comments may
+precede it):
+
+```text
+#precision-mode
+set c = (z - W0)/(W1 - W0) in
+...
+```
+
+The whole formula then runs in *double-float* arithmetic: each real number is
+an unevaluated sum of two floats, giving about 48 bits (~14 significant
+digits) on any WebGL2 GPU. Finger values keep 15 significant digits in the UI,
+URLs and the API (instead of 4 decimals), so deep views can be shared.
+
+- **Cost:** each operation takes many float operations (one iteration of the
+  Collatz example: ~18,000 instead of ~205, ~89x). The screen is drawn in
+  horizontal strips over several frames so no single GPU draw runs long
+  enough to trigger the operating system's GPU watchdog.
+- **Compile time:** the shader is much larger. The app shows the
+  normal-precision picture immediately, compiles the precise shader in the
+  background (the page stays usable) and swaps it in. On some drivers
+  (Direct3D on Windows) the first compile of a big formula takes tens of
+  seconds; browsers cache compiled shaders, so reopening it is fast.
+- **Accuracy:** relative error ~1e-15 for arithmetic, `exp`, `ln`, `sqrt`,
+  ~1e-14 for `sin`/`cos` (after argument reduction). Write constants with
+  enough digits (use `pi` rather than `3.14159`).
+- **Limits:** `gamma` and `fact` stay in single precision; magnitudes below
+  ~1e-30 lose their extra digits; the exponent range is that of floats (~1e38).
 
 ## Formula optimization principles (GPU-friendly)
 

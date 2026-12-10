@@ -127,6 +127,9 @@ export function childEntries(node) {
         ['countExpression', node.countExpression],
         ['fromExpressions', Array.isArray(node.fromExpressions) ? node.fromExpressions : []],
       ];
+    case 'RepeatLoop':
+      // GPU-only lowering of Repeat in precision mode (see materializeRepeatLoops).
+      return [['fromExpressions', Array.isArray(node.fromExpressions) ? node.fromExpressions : []]];
     case 'LetBinding':
       return [
         ['value', node.value],
@@ -138,6 +141,7 @@ export function childEntries(node) {
         ['args', Array.isArray(node.args) ? node.args : []],
       ];
     case 'SetRef':
+    case 'RawGlsl':
     case 'Identifier':
     case 'ParamRef':
     case 'Const':

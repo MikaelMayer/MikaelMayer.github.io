@@ -2,6 +2,12 @@
 
 import { cloneAst, childEntries, visitAst } from './ast-utils.mjs';
 import { evaluateConstantNode } from './constant-eval.mjs';
+import {
+  buildDoubleFloatGlslLibrary,
+  formatDcLiteral,
+  roundToSignificantDigits,
+  splitDouble,
+} from './precision-mode.mjs';
 
 // =========================
 // AST constructors
@@ -550,6 +556,9 @@ function materializeComposeMultiples(ast) {
         visit(node.value, node, "value");
         visit(node.body, node, "body");
         return;
+      case "RepeatLoop":
+        (node.fromExpressions || []).forEach((_, idx) => visit(node.fromExpressions[idx], node.fromExpressions, idx));
+        return;
       default:
         return;
     }
@@ -558,9 +567,18 @@ function materializeComposeMultiples(ast) {
   return root;
 }
 
-function materializeRepeatLoops(ast) {
+// Emit `repeat` as a GLSL loop rather than n unrolled copies. Unrolling makes
+// shaders n times larger: on Direct3D (ANGLE on Windows) a 100-step repeat took
+// 26 s to compile unrolled and 0.1 s as a loop, with pixel-identical output.
+// Pass { repeatAsLoops: false } to compileFormulaForGpu for the unrolled form.
+const REPEAT_AS_LOOPS_DEFAULT = true;
+
+function materializeRepeatLoops(ast, { asLoops = false } = {}) {
   // Like materializeComposeMultiples: GPU-only lowering that must not mutate the
   // original AST (UI rendering should keep `Repeat` intact).
+  // With `asLoops` (the default, see REPEAT_AS_LOOPS_DEFAULT), a repeat becomes
+  // a RepeatLoop node that the shader generator emits as a real GLSL loop
+  // instead of n unrolled copies.
   let root = cloneAst(ast, { preserveBindings: true });
 
   let nextRepeatId = 0;
@@ -629,6 +647,26 @@ function materializeRepeatLoops(ast) {
           root = replacement;
           visit(root, null, null, letStack);
         }
+        return;
+      }
+
+      if (asLoops) {
+        const loopNode = {
+          kind: 'RepeatLoop',
+          count: n,
+          fromExpressions: fromExprs.slice(),
+          byIdentifiers: byNames.slice(),
+        };
+        if (span) {
+          loopNode.span = span;
+          loopNode.input = node.input;
+        }
+        if (parent && key) {
+          parent[key] = loopNode;
+        } else {
+          root = loopNode;
+        }
+        loopNode.fromExpressions.forEach((_, idx) => visit(loopNode.fromExpressions[idx], loopNode.fromExpressions, idx, letStack));
         return;
       }
 
@@ -801,7 +839,11 @@ export function prepareAstForGpu(ast) {
   const cloned = cloneAst(ast, { preserveBindings: true });
   const lowered = lowerFunctionParams(cloned);
   const loweredHighLevel = lowerHighLevelSugar(lowered);
-  return inlineConstantSets(loweredHighLevel);
+  const result = inlineConstantSets(loweredHighLevel);
+  if (isPrecisionModeAst(ast) && result && typeof result === 'object') {
+    result.precisionMode = true;
+  }
+  return result;
 }
 
 function lowerFunctionParams(ast) {
@@ -2275,6 +2317,9 @@ precision highp float;
 uniform vec2 u_min;
 uniform vec2 u_max;
 uniform vec2 u_resolution;
+// Always 1.0. Loop bounds of repeat are multiplied by it so shader compilers
+// (notably Direct3D through ANGLE) cannot unroll the loop.
+uniform float u_loopOne;
 uniform vec2 u_qA;
 uniform vec2 u_qB;
 uniform vec2 u_rA;
@@ -2634,7 +2679,62 @@ function formatVec2Literal(re, im) {
   return `vec2(${formatFloatLiteral(re)}, ${formatFloatLiteral(im)})`;
 }
 
-function compileFormulaFunctionsSSA(rootAst) {
+function compileFormulaFunctionsSSA(rootAst, { precisionMode = false } = {}) {
+  // Precision mode (`#precision-mode`): every value is a complex double-float
+  // vec4(re.hi, re.lo, im.hi, im.lo) and operations map to the dc_* / df_*
+  // routines of precision-mode.mjs. Otherwise values are vec2 complex floats.
+  const P = Boolean(precisionMode);
+  const T = P ? 'vec4' : 'vec2';
+  const ZERO = P ? 'vec4(0.0)' : 'vec2(0.0, 0.0)';
+  const fnName = (name) => (P ? name.replace(/^c_/, 'dc_') : name);
+  const constLiteral = (re, im) => (P ? formatDcLiteral(re, im) : formatVec2Literal(re, im));
+  const floatToValue = (f) => (P ? `vec4(${f}, 0.0, 0.0, 0.0)` : `vec2(${f}, 0.0)`);
+  const realPartExpr = (v) => (P ? `vec4(${v}.xy, 0.0, 0.0)` : `vec2(${v}.x, 0.0)`);
+  const imagPartExpr = (v) => (P ? `vec4(${v}.zw, 0.0, 0.0)` : `vec2(${v}.y, 0.0)`);
+  // Device/trackball rotations stay single precision; widen them in precision mode.
+  const widenUniform = (u) => (P ? `vec4(${u}.x, 0.0, ${u}.y, 0.0)` : u);
+  const truthy = (v) => (P ? `(${v}.x != 0.0 || ${v}.z != 0.0)` : `(${v}.x != 0.0 || ${v}.y != 0.0)`);
+  const DF_COMPARE = { '<': 'df_lt', '>': 'df_gt', '<=': 'df_le', '>=': 'df_ge', '==': 'df_eq' };
+  const compareExpr = (l, op, r) => (P ? `${DF_COMPARE[op]}(${l}.xy, ${r}.xy)` : `${l}.x ${op} ${r}.x`);
+  const lnBranchExpr = (v, b) => (P ? `dc_ln_branch(${v}, ${b}.xy)` : `c_ln_branch(${v}, ${b}.x)`);
+  const absExpr = (v) => (P ? `vec4(dc_abs(${v}), 0.0, 0.0)` : `vec2(length(${v}), 0.0)`);
+  const abs2Expr = (v) => (P ? `vec4(dc_abs2(${v}), 0.0, 0.0)` : `vec2(dot(${v}, ${v}), 0.0)`);
+  const floorExpr = (v) => (P ? `dc_floor(${v})` : `floor(${v})`);
+  const conjExpr = (v) => (P ? `vec4(${v}.xy, -${v}.zw)` : `vec2(${v}.x, -${v}.y)`);
+
+  // RepeatLoop: registers r1..rk, then n iterations of
+  // t_j = f_j(i, r1..rk) followed by r_j = t_j; the value is r1. The bound goes
+  // through u_loopOne (always 1) so the shader compiler cannot unroll it.
+  function emitRepeatLoop(node, zVar, env, letStack, indentLevel, emitter, emitExpr) {
+    const ind = emitter.indent.repeat(indentLevel);
+    const ind2 = emitter.indent.repeat(indentLevel + 1);
+    const id = emitter.freshTemp('loop');
+    const regs = (node.fromExpressions || []).map((expr, j) => {
+      const value = emitExpr(expr, zVar, env, letStack, indentLevel);
+      const reg = `${id}_r${j + 1}`;
+      emitter.push(`${ind}${T} ${reg} = ${value};`);
+      return reg;
+    });
+    const count = Math.max(0, Number(node.count) | 0);
+    const bound = `int(${count}.0 * u_loopOne + 0.5)`;
+    emitter.push(`${ind}int ${id}_n = ${bound};`);
+    emitter.push(`${ind}for (int ${id}_i = 0; ${id}_i < ${id}_n; ${id}_i++) {`);
+    emitter.push(`${ind2}${T} ${id}_k = ${floatToValue(`float(${id}_i)`)};`);
+    const raw = (name) => ({ kind: 'RawGlsl', name });
+    const temps = (node.byIdentifiers || []).map((name) =>
+      emitExpr(
+        { kind: 'Call', callee: { kind: 'Identifier', name }, args: [raw(`${id}_k`), ...regs.map(raw)] },
+        zVar,
+        env,
+        letStack,
+        indentLevel + 1,
+      ),
+    );
+    temps.forEach((t, j) => emitter.push(`${ind2}${regs[j]} = ${t};`));
+    emitter.push(`${ind}}`);
+    return regs[0];
+  }
+
   const letInfoByBinding = new Map(); // LetBinding node -> { glslName, params, captures, compiled, source }
   let nextLetId = 0;
 
@@ -2798,6 +2898,13 @@ function compileFormulaFunctionsSSA(rootAst) {
             walk(node.countExpression, localParamNames, localSetBindings, localLetStack);
           }
           return;
+        case 'RepeatLoop':
+          (node.fromExpressions || []).forEach((e) => walk(e, localParamNames, localSetBindings, localLetStack));
+          // Step functions are called like identifiers: their captures are ours too.
+          (node.byIdentifiers || []).forEach((name) =>
+            walk({ kind: 'Identifier', name }, localParamNames, localSetBindings, localLetStack),
+          );
+          return;
         default:
           return;
       }
@@ -2883,23 +2990,23 @@ function compileFormulaFunctionsSSA(rootAst) {
 
     const emitter = createEmitter();
     const glslParams = [];
-    glslParams.push('vec2 z');
+    glslParams.push(`${T} z`);
     const paramNameToVar = new Map();
     info.params.forEach((p) => {
       const v = `p_${p}`;
-      glslParams.push(`vec2 ${v}`);
+      glslParams.push(`${T} ${v}`);
       paramNameToVar.set(p, v);
     });
     const captureKeyToVar = new Map();
     info.captures.forEach((cap, idx) => {
       if (cap.kind === 'param') {
         const v = `cap_p_${cap.name}`;
-        glslParams.push(`vec2 ${v}`);
+        glslParams.push(`${T} ${v}`);
         captureKeyToVar.set(`param:${cap.name}`, v);
         return;
       }
       const v = `cap_s_${idx}`;
-      glslParams.push(`vec2 ${v}`);
+      glslParams.push(`${T} ${v}`);
       captureKeyToVar.set(`set:${idx}`, v);
     });
     info.glslParams = glslParams.slice();
@@ -2923,43 +3030,47 @@ function compileFormulaFunctionsSSA(rootAst) {
       const ind = emitter.indent.repeat(indentLevel);
       if (!node || typeof node !== 'object') {
         const t = emitter.freshTemp('c');
-        emitter.push(`${ind}vec2 ${t} = vec2(0.0, 0.0);`);
+        emitter.push(`${ind}${T} ${t} = ${ZERO};`);
         return t;
       }
 
       switch (node.kind) {
         case 'Const': {
           const t = emitter.freshTemp('c');
-          emitter.push(`${ind}vec2 ${t} = ${formatVec2Literal(node.re, node.im)};`);
+          emitter.push(`${ind}${T} ${t} = ${constLiteral(node.re, node.im)};`);
           return t;
         }
         case 'Var':
           return zVar;
+        case 'RawGlsl':
+          return node.name;
+        case 'RepeatLoop':
+          return emitRepeatLoop(node, zVar, env, letStack, indentLevel, emitter, emitExpr);
         case 'VarX': {
           const t = emitter.freshTemp('x');
-          emitter.push(`${ind}vec2 ${t} = vec2(${zVar}.x, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${realPartExpr(zVar)};`);
           return t;
         }
         case 'VarY': {
           const t = emitter.freshTemp('y');
-          emitter.push(`${ind}vec2 ${t} = vec2(${zVar}.y, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${imagPartExpr(zVar)};`);
           return t;
         }
         case 'FingerOffset': {
           const t = emitter.freshTemp('f');
-          emitter.push(`${ind}vec2 ${t} = ${uniformExprForFinger(node.slot)};`);
+          emitter.push(`${ind}${T} ${t} = ${uniformExprForFinger(node.slot)};`);
           return t;
         }
         case 'DeviceRotation': {
           const uniform = node.slot === 'A' ? 'u_qA' : 'u_qB';
           const t = emitter.freshTemp('q');
-          emitter.push(`${ind}vec2 ${t} = ${uniform};`);
+          emitter.push(`${ind}${T} ${t} = ${widenUniform(uniform)};`);
           return t;
         }
         case 'TrackballRotation': {
           const uniform = node.slot === 'A' ? 'u_rA' : 'u_rB';
           const t = emitter.freshTemp('r');
-          emitter.push(`${ind}vec2 ${t} = ${uniform};`);
+          emitter.push(`${ind}${T} ${t} = ${widenUniform(uniform)};`);
           return t;
         }
         case 'ParamRef': {
@@ -3006,7 +3117,7 @@ function compileFormulaFunctionsSSA(rootAst) {
             }
           });
           const t = emitter.freshTemp('id');
-          emitter.push(`${ind}vec2 ${t} = ${calleeInfo.glslName}(${argList.join(', ')});`);
+          emitter.push(`${ind}${T} ${t} = ${calleeInfo.glslName}(${argList.join(', ')});`);
           return t;
         }
         case 'Call': {
@@ -3038,7 +3149,7 @@ function compileFormulaFunctionsSSA(rootAst) {
               }
             });
             const t = emitter.freshTemp('call');
-            emitter.push(`${ind}vec2 ${t} = ${calleeInfo.glslName}(${callArgs.join(', ')});`);
+            emitter.push(`${ind}${T} ${t} = ${calleeInfo.glslName}(${callArgs.join(', ')});`);
             return t;
             }
           }
@@ -3056,7 +3167,7 @@ function compileFormulaFunctionsSSA(rootAst) {
         case 'SetBinding': {
           const valueVar = emitExpr(node.value, zVar, env, letStack, indentLevel);
           const localName = emitter.freshTemp(`set_${node.name || 'v'}`);
-          emitter.push(`${ind}vec2 ${localName} = ${valueVar};`);
+          emitter.push(`${ind}${T} ${localName} = ${valueVar};`);
           const nextEnv = { paramValues: env.paramValues, setValues: new Map(env.setValues) };
           nextEnv.setValues.set(node, localName);
           return emitExpr(node.body, zVar, nextEnv, letStack, indentLevel);
@@ -3064,7 +3175,7 @@ function compileFormulaFunctionsSSA(rootAst) {
         case 'Pow': {
           const baseVar = emitExpr(node.base, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('pow');
-          emitter.push(`${ind}vec2 ${t} = c_pow_int(${baseVar}, ${Number(node.exponent) | 0});`);
+          emitter.push(`${ind}${T} ${t} = ${fnName('c_pow_int')}(${baseVar}, ${Number(node.exponent) | 0});`);
           return t;
         }
         case 'Add':
@@ -3076,13 +3187,13 @@ function compileFormulaFunctionsSSA(rootAst) {
           const t = emitter.freshTemp(node.kind.toLowerCase());
           const expr =
             node.kind === 'Add'
-              ? `${left} + ${right}`
+              ? (P ? `dc_add(${left}, ${right})` : `${left} + ${right}`)
               : node.kind === 'Sub'
-                ? `${left} - ${right}`
+                ? (P ? `dc_sub(${left}, ${right})` : `${left} - ${right}`)
                 : node.kind === 'Mul'
-                  ? `c_mul(${left}, ${right})`
-                  : `c_div(${left}, ${right})`;
-          emitter.push(`${ind}vec2 ${t} = ${expr};`);
+                  ? `${fnName('c_mul')}(${left}, ${right})`
+                  : `${fnName('c_div')}(${left}, ${right})`;
+          emitter.push(`${ind}${T} ${t} = ${expr};`);
           return t;
         }
         case 'LessThan':
@@ -3103,8 +3214,8 @@ function compileFormulaFunctionsSSA(rootAst) {
                   : node.kind === 'GreaterThanOrEqual'
                     ? '>='
                     : '==';
-          emitter.push(`${ind}float ${t}_flag = ${left}.x ${op} ${right}.x ? 1.0 : 0.0;`);
-          emitter.push(`${ind}vec2 ${t} = vec2(${t}_flag, 0.0);`);
+          emitter.push(`${ind}float ${t}_flag = ${compareExpr(left, op, right)} ? 1.0 : 0.0;`);
+          emitter.push(`${ind}${T} ${t} = ${floatToValue(`${t}_flag`)};`);
           return t;
         }
         case 'LogicalAnd':
@@ -3112,10 +3223,10 @@ function compileFormulaFunctionsSSA(rootAst) {
           const left = emitExpr(node.left, zVar, env, letStack, indentLevel);
           const right = emitExpr(node.right, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('log');
-          emitter.push(`${ind}bool ${t}_l = (${left}.x != 0.0 || ${left}.y != 0.0);`);
-          emitter.push(`${ind}bool ${t}_r = (${right}.x != 0.0 || ${right}.y != 0.0);`);
+          emitter.push(`${ind}bool ${t}_l = ${truthy(left)};`);
+          emitter.push(`${ind}bool ${t}_r = ${truthy(right)};`);
           const expr = node.kind === 'LogicalAnd' ? `${t}_l && ${t}_r` : `${t}_l || ${t}_r`;
-          emitter.push(`${ind}vec2 ${t} = vec2((${expr}) ? 1.0 : 0.0, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${floatToValue(`(${expr}) ? 1.0 : 0.0`)};`);
           return t;
         }
         case 'Exp':
@@ -3147,7 +3258,7 @@ function compileFormulaFunctionsSSA(rootAst) {
                           : node.kind === 'Gamma'
                             ? 'c_gamma'
                             : 'c_fact';
-          emitter.push(`${ind}vec2 ${t} = ${fn}(${value});`);
+          emitter.push(`${ind}${T} ${t} = ${fnName(fn)}(${value});`);
           return t;
         }
         case 'Ln': {
@@ -3155,10 +3266,10 @@ function compileFormulaFunctionsSSA(rootAst) {
           const t = emitter.freshTemp('ln');
           if (node.branch) {
             const branch = emitExpr(node.branch, zVar, env, letStack, indentLevel);
-            emitter.push(`${ind}vec2 ${t} = c_ln_branch(${value}, ${branch}.x);`);
+            emitter.push(`${ind}${T} ${t} = ${lnBranchExpr(value, branch)};`);
             return t;
           }
-          emitter.push(`${ind}vec2 ${t} = c_ln(${value});`);
+          emitter.push(`${ind}${T} ${t} = ${fnName('c_ln')}(${value});`);
           return t;
         }
         case 'Arg': {
@@ -3166,48 +3277,48 @@ function compileFormulaFunctionsSSA(rootAst) {
           const t = emitter.freshTemp('arg');
           if (node.branch) {
             const branch = emitExpr(node.branch, zVar, env, letStack, indentLevel);
-            emitter.push(`${ind}vec2 ${t}_ln = c_ln_branch(${value}, ${branch}.x);`);
+            emitter.push(`${ind}${T} ${t}_ln = ${lnBranchExpr(value, branch)};`);
           } else {
-            emitter.push(`${ind}vec2 ${t}_ln = c_ln(${value});`);
+            emitter.push(`${ind}${T} ${t}_ln = ${fnName('c_ln')}(${value});`);
           }
-          emitter.push(`${ind}vec2 ${t} = vec2(${t}_ln.y, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${imagPartExpr(`${t}_ln`)};`);
           return t;
         }
         case 'Abs': {
           const value = emitExpr(node.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('abs');
-          emitter.push(`${ind}vec2 ${t} = vec2(length(${value}), 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${absExpr(value)};`);
           return t;
         }
         case 'Abs2': {
           const value = emitExpr(node.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('abs2');
-          emitter.push(`${ind}vec2 ${t} = vec2(dot(${value}, ${value}), 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${abs2Expr(value)};`);
           return t;
         }
         case 'Floor': {
           const value = emitExpr(node.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('floor');
-          emitter.push(`${ind}vec2 ${t} = floor(${value});`);
+          emitter.push(`${ind}${T} ${t} = ${floorExpr(value)};`);
           return t;
         }
         case 'Conjugate': {
           const value = emitExpr(node.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('conj');
-          emitter.push(`${ind}vec2 ${t} = vec2(${value}.x, -${value}.y);`);
+          emitter.push(`${ind}${T} ${t} = ${conjExpr(value)};`);
           return t;
         }
         case 'IsNaN': {
           const value = emitExpr(node.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('isnan');
-          emitter.push(`${ind}vec2 ${t} = vec2(c_is_error(${value}), 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${floatToValue(`${fnName('c_is_error')}(${value})`)};`);
           return t;
         }
         case 'If': {
           const cond = emitExpr(node.condition, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('if');
-          emitter.push(`${ind}vec2 ${t};`);
-          emitter.push(`${ind}bool ${t}_sel = (${cond}.x != 0.0 || ${cond}.y != 0.0);`);
+          emitter.push(`${ind}${T} ${t};`);
+          emitter.push(`${ind}bool ${t}_sel = ${truthy(cond)};`);
           emitter.push(`${ind}if (${t}_sel) {`);
           const thenEnv = { paramValues: env.paramValues, setValues: new Map(env.setValues) };
           const thenValue = emitExpr(node.thenBranch, zVar, thenEnv, letStack, indentLevel + 1);
@@ -3222,8 +3333,8 @@ function compileFormulaFunctionsSSA(rootAst) {
         case 'IfNaN': {
           const value = emitExpr(node.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('ifnan');
-          emitter.push(`${ind}vec2 ${t};`);
-          emitter.push(`${ind}float ${t}_flag = c_is_error(${value});`);
+          emitter.push(`${ind}${T} ${t};`);
+          emitter.push(`${ind}float ${t}_flag = ${fnName('c_is_error')}(${value});`);
           emitter.push(`${ind}if (${t}_flag > 0.5) {`);
           const fbEnv = { paramValues: env.paramValues, setValues: new Map(env.setValues) };
           const fallback = emitExpr(node.fallback, zVar, fbEnv, letStack, indentLevel + 1);
@@ -3235,14 +3346,14 @@ function compileFormulaFunctionsSSA(rootAst) {
         }
         default: {
           const t = emitter.freshTemp('u');
-          emitter.push(`${ind}vec2 ${t} = vec2(0.0, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${ZERO};`);
           return t;
         }
       }
     }
 
     // Compile let body as a function.
-    emitter.push(`vec2 ${info.glslName}(${glslParams.join(', ')}) {`);
+    emitter.push(`${T} ${info.glslName}(${glslParams.join(', ')}) {`);
     const resultVar = emitExpr(letNode.value, 'z', fnEnv, definingLetStack || [], 1);
     emitter.push(`${emitter.indent}return ${resultVar};`);
     emitter.push(`}`);
@@ -3269,7 +3380,7 @@ function compileFormulaFunctionsSSA(rootAst) {
       const ind = emitter.indent.repeat(indentLevel);
       if (!node2 || typeof node2 !== 'object') {
         const t = emitter.freshTemp('c');
-        emitter.push(`${ind}vec2 ${t} = vec2(0.0, 0.0);`);
+        emitter.push(`${ind}${T} ${t} = ${ZERO};`);
         return t;
       }
 
@@ -3277,36 +3388,40 @@ function compileFormulaFunctionsSSA(rootAst) {
       switch (node2.kind) {
         case 'Const': {
           const t = emitter.freshTemp('c');
-          emitter.push(`${ind}vec2 ${t} = ${formatVec2Literal(node2.re, node2.im)};`);
+          emitter.push(`${ind}${T} ${t} = ${constLiteral(node2.re, node2.im)};`);
           return t;
         }
         case 'Var':
           return zVar;
+        case 'RawGlsl':
+          return node2.name;
+        case 'RepeatLoop':
+          return emitRepeatLoop(node2, zVar, env, letStack, indentLevel, emitter, emitExpr);
         case 'VarX': {
           const t = emitter.freshTemp('x');
-          emitter.push(`${ind}vec2 ${t} = vec2(${zVar}.x, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${realPartExpr(zVar)};`);
           return t;
         }
         case 'VarY': {
           const t = emitter.freshTemp('y');
-          emitter.push(`${ind}vec2 ${t} = vec2(${zVar}.y, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${imagPartExpr(zVar)};`);
           return t;
         }
         case 'FingerOffset': {
           const t = emitter.freshTemp('f');
-          emitter.push(`${ind}vec2 ${t} = ${uniformExprForFinger(node2.slot)};`);
+          emitter.push(`${ind}${T} ${t} = ${uniformExprForFinger(node2.slot)};`);
           return t;
         }
         case 'DeviceRotation': {
           const uniform = node2.slot === 'A' ? 'u_qA' : 'u_qB';
           const t = emitter.freshTemp('q');
-          emitter.push(`${ind}vec2 ${t} = ${uniform};`);
+          emitter.push(`${ind}${T} ${t} = ${widenUniform(uniform)};`);
           return t;
         }
         case 'TrackballRotation': {
           const uniform = node2.slot === 'A' ? 'u_rA' : 'u_rB';
           const t = emitter.freshTemp('r');
-          emitter.push(`${ind}vec2 ${t} = ${uniform};`);
+          emitter.push(`${ind}${T} ${t} = ${widenUniform(uniform)};`);
           return t;
         }
         case 'ParamRef': {
@@ -3344,7 +3459,7 @@ function compileFormulaFunctionsSSA(rootAst) {
             }
           });
           const t = emitter.freshTemp('id');
-          emitter.push(`${ind}vec2 ${t} = ${calleeInfo.glslName}(${argList.join(', ')});`);
+          emitter.push(`${ind}${T} ${t} = ${calleeInfo.glslName}(${argList.join(', ')});`);
           return t;
         }
         case 'Call': {
@@ -3375,7 +3490,7 @@ function compileFormulaFunctionsSSA(rootAst) {
               }
             });
             const t = emitter.freshTemp('call');
-            emitter.push(`${ind}vec2 ${t} = ${calleeInfo.glslName}(${callArgs.join(', ')});`);
+            emitter.push(`${ind}${T} ${t} = ${calleeInfo.glslName}(${callArgs.join(', ')});`);
             return t;
             }
           }
@@ -3390,7 +3505,7 @@ function compileFormulaFunctionsSSA(rootAst) {
         case 'SetBinding': {
           const valueVar = emitExpr(node2.value, zVar, env, letStack, indentLevel);
           const localName = emitter.freshTemp(`set_${node2.name || 'v'}`);
-          emitter.push(`${ind}vec2 ${localName} = ${valueVar};`);
+          emitter.push(`${ind}${T} ${localName} = ${valueVar};`);
           const nextEnv = { paramValues: env.paramValues, setValues: new Map(env.setValues) };
           nextEnv.setValues.set(node2, localName);
           return emitExpr(node2.body, zVar, nextEnv, letStack, indentLevel);
@@ -3398,7 +3513,7 @@ function compileFormulaFunctionsSSA(rootAst) {
         case 'Pow': {
           const baseVar = emitExpr(node2.base, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('pow');
-          emitter.push(`${ind}vec2 ${t} = c_pow_int(${baseVar}, ${Number(node2.exponent) | 0});`);
+          emitter.push(`${ind}${T} ${t} = ${fnName('c_pow_int')}(${baseVar}, ${Number(node2.exponent) | 0});`);
           return t;
         }
         case 'Add':
@@ -3410,13 +3525,13 @@ function compileFormulaFunctionsSSA(rootAst) {
           const t = emitter.freshTemp(node2.kind.toLowerCase());
           const expr =
             node2.kind === 'Add'
-              ? `${left} + ${right}`
+              ? (P ? `dc_add(${left}, ${right})` : `${left} + ${right}`)
               : node2.kind === 'Sub'
-                ? `${left} - ${right}`
+                ? (P ? `dc_sub(${left}, ${right})` : `${left} - ${right}`)
                 : node2.kind === 'Mul'
-                  ? `c_mul(${left}, ${right})`
-                  : `c_div(${left}, ${right})`;
-          emitter.push(`${ind}vec2 ${t} = ${expr};`);
+                  ? `${fnName('c_mul')}(${left}, ${right})`
+                  : `${fnName('c_div')}(${left}, ${right})`;
+          emitter.push(`${ind}${T} ${t} = ${expr};`);
           return t;
         }
         case 'LessThan':
@@ -3437,8 +3552,8 @@ function compileFormulaFunctionsSSA(rootAst) {
                   : node2.kind === 'GreaterThanOrEqual'
                     ? '>='
                     : '==';
-          emitter.push(`${ind}float ${t}_flag = ${left}.x ${op} ${right}.x ? 1.0 : 0.0;`);
-          emitter.push(`${ind}vec2 ${t} = vec2(${t}_flag, 0.0);`);
+          emitter.push(`${ind}float ${t}_flag = ${compareExpr(left, op, right)} ? 1.0 : 0.0;`);
+          emitter.push(`${ind}${T} ${t} = ${floatToValue(`${t}_flag`)};`);
           return t;
         }
         case 'LogicalAnd':
@@ -3446,10 +3561,10 @@ function compileFormulaFunctionsSSA(rootAst) {
           const left = emitExpr(node2.left, zVar, env, letStack, indentLevel);
           const right = emitExpr(node2.right, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('log');
-          emitter.push(`${ind}bool ${t}_l = (${left}.x != 0.0 || ${left}.y != 0.0);`);
-          emitter.push(`${ind}bool ${t}_r = (${right}.x != 0.0 || ${right}.y != 0.0);`);
+          emitter.push(`${ind}bool ${t}_l = ${truthy(left)};`);
+          emitter.push(`${ind}bool ${t}_r = ${truthy(right)};`);
           const expr = node2.kind === 'LogicalAnd' ? `${t}_l && ${t}_r` : `${t}_l || ${t}_r`;
-          emitter.push(`${ind}vec2 ${t} = vec2((${expr}) ? 1.0 : 0.0, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${floatToValue(`(${expr}) ? 1.0 : 0.0`)};`);
           return t;
         }
         case 'Exp':
@@ -3481,7 +3596,7 @@ function compileFormulaFunctionsSSA(rootAst) {
                           : node2.kind === 'Gamma'
                             ? 'c_gamma'
                             : 'c_fact';
-          emitter.push(`${ind}vec2 ${t} = ${fn}(${value});`);
+          emitter.push(`${ind}${T} ${t} = ${fnName(fn)}(${value});`);
           return t;
         }
         case 'Ln': {
@@ -3489,10 +3604,10 @@ function compileFormulaFunctionsSSA(rootAst) {
           const t = emitter.freshTemp('ln');
           if (node2.branch) {
             const branch = emitExpr(node2.branch, zVar, env, letStack, indentLevel);
-            emitter.push(`${ind}vec2 ${t} = c_ln_branch(${value}, ${branch}.x);`);
+            emitter.push(`${ind}${T} ${t} = ${lnBranchExpr(value, branch)};`);
             return t;
           }
-          emitter.push(`${ind}vec2 ${t} = c_ln(${value});`);
+          emitter.push(`${ind}${T} ${t} = ${fnName('c_ln')}(${value});`);
           return t;
         }
         case 'Arg': {
@@ -3500,48 +3615,48 @@ function compileFormulaFunctionsSSA(rootAst) {
           const t = emitter.freshTemp('arg');
           if (node2.branch) {
             const branch = emitExpr(node2.branch, zVar, env, letStack, indentLevel);
-            emitter.push(`${ind}vec2 ${t}_ln = c_ln_branch(${value}, ${branch}.x);`);
+            emitter.push(`${ind}${T} ${t}_ln = ${lnBranchExpr(value, branch)};`);
           } else {
-            emitter.push(`${ind}vec2 ${t}_ln = c_ln(${value});`);
+            emitter.push(`${ind}${T} ${t}_ln = ${fnName('c_ln')}(${value});`);
           }
-          emitter.push(`${ind}vec2 ${t} = vec2(${t}_ln.y, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${imagPartExpr(`${t}_ln`)};`);
           return t;
         }
         case 'Abs': {
           const value = emitExpr(node2.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('abs');
-          emitter.push(`${ind}vec2 ${t} = vec2(length(${value}), 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${absExpr(value)};`);
           return t;
         }
         case 'Abs2': {
           const value = emitExpr(node2.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('abs2');
-          emitter.push(`${ind}vec2 ${t} = vec2(dot(${value}, ${value}), 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${abs2Expr(value)};`);
           return t;
         }
         case 'Floor': {
           const value = emitExpr(node2.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('floor');
-          emitter.push(`${ind}vec2 ${t} = floor(${value});`);
+          emitter.push(`${ind}${T} ${t} = ${floorExpr(value)};`);
           return t;
         }
         case 'Conjugate': {
           const value = emitExpr(node2.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('conj');
-          emitter.push(`${ind}vec2 ${t} = vec2(${value}.x, -${value}.y);`);
+          emitter.push(`${ind}${T} ${t} = ${conjExpr(value)};`);
           return t;
         }
         case 'IsNaN': {
           const value = emitExpr(node2.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('isnan');
-          emitter.push(`${ind}vec2 ${t} = vec2(c_is_error(${value}), 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${floatToValue(`${fnName('c_is_error')}(${value})`)};`);
           return t;
         }
         case 'If': {
           const cond = emitExpr(node2.condition, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('if');
-          emitter.push(`${ind}vec2 ${t};`);
-          emitter.push(`${ind}bool ${t}_sel = (${cond}.x != 0.0 || ${cond}.y != 0.0);`);
+          emitter.push(`${ind}${T} ${t};`);
+          emitter.push(`${ind}bool ${t}_sel = ${truthy(cond)};`);
           emitter.push(`${ind}if (${t}_sel) {`);
           const thenEnv = { paramValues: env.paramValues, setValues: new Map(env.setValues) };
           const thenValue = emitExpr(node2.thenBranch, zVar, thenEnv, letStack, indentLevel + 1);
@@ -3556,8 +3671,8 @@ function compileFormulaFunctionsSSA(rootAst) {
         case 'IfNaN': {
           const value = emitExpr(node2.value, zVar, env, letStack, indentLevel);
           const t = emitter.freshTemp('ifnan');
-          emitter.push(`${ind}vec2 ${t};`);
-          emitter.push(`${ind}float ${t}_flag = c_is_error(${value});`);
+          emitter.push(`${ind}${T} ${t};`);
+          emitter.push(`${ind}float ${t}_flag = ${fnName('c_is_error')}(${value});`);
           emitter.push(`${ind}if (${t}_flag > 0.5) {`);
           const fbEnv = { paramValues: env.paramValues, setValues: new Map(env.setValues) };
           const fallback = emitExpr(node2.fallback, zVar, fbEnv, letStack, indentLevel + 1);
@@ -3569,13 +3684,13 @@ function compileFormulaFunctionsSSA(rootAst) {
         }
         default: {
           const t = emitter.freshTemp('u');
-          emitter.push(`${ind}vec2 ${t} = vec2(0.0, 0.0);`);
+          emitter.push(`${ind}${T} ${t} = ${ZERO};`);
           return t;
         }
       }
     }
 
-    emitter.push('vec2 f(vec2 z) {');
+    emitter.push(`${T} f(${T} z) {`);
     const out = emitExpr(node, 'z', topEnv, topLetStack, 1);
     emitter.push(`${emitter.indent}return ${out};`);
     emitter.push('}');
@@ -3588,7 +3703,7 @@ function compileFormulaFunctionsSSA(rootAst) {
   const letSources = [];
   for (const info of letInfoByBinding.values()) {
     if (info.compiled && info.source && Array.isArray(info.glslParams)) {
-      letPrototypes.push(`vec2 ${info.glslName}(${info.glslParams.join(', ')});`);
+      letPrototypes.push(`${T} ${info.glslName}(${info.glslParams.join(', ')});`);
       letSources.push(info.source);
     }
   }
@@ -3598,33 +3713,106 @@ function compileFormulaFunctionsSSA(rootAst) {
   return `${protoBlock}${bodyBlock}${mainSource}`;
 }
 
-export function compileFormulaForGpu(ast) {
+// Precision mode (`#precision-mode` in the formula header) is recorded on the
+// AST root by the parser. `options.precisionMode` overrides it.
+export function isPrecisionModeAst(ast) {
+  return Boolean(ast && typeof ast === 'object' && ast.precisionMode);
+}
+
+function replaceExactlyOnce(source, from, to) {
+  const index = source.indexOf(from);
+  if (index < 0 || source.indexOf(from, index + from.length) >= 0) {
+    throw new Error(`Precision-mode template patch failed for: ${from.slice(0, 60)}`);
+  }
+  return source.slice(0, index) + to + source.slice(index + from.length);
+}
+
+const PRECISION_MAIN = `void main() {
+  vec2 uv = gl_FragCoord.xy / u_resolution;
+
+  // The pixel position is computed in double-float: z = u_min + uv * span.
+  vec2 span = u_max - u_min;
+  vec4 z = vec4(
+    df_add(vec2(u_min.x, 0.0), df_twoProd(uv.x, span.x)),
+    df_add(vec2(u_min.y, 0.0), df_twoProd(uv.y, span.y))
+  );
+
+  vec4 w = f(z);
+  vec3 rgb = reflexColor(vec2(w.x + w.y, w.z + w.w));
+  outColor = vec4(rgb, 1.0);
+}`;
+
+let cachedPrecisionTemplate = null;
+
+function getPrecisionFragmentTemplate() {
+  if (cachedPrecisionTemplate) {
+    return cachedPrecisionTemplate;
+  }
+  let template = fragmentTemplate;
+  // Finger uniforms carry (re.hi, re.lo, im.hi, im.lo).
+  template = replaceExactlyOnce(template, 'uniform vec2 u_fixedOffsets[', 'uniform vec4 u_fixedOffsets[');
+  template = replaceExactlyOnce(template, 'uniform vec2 u_dynamicOffsets[', 'uniform vec4 u_dynamicOffsets[');
+  template = replaceExactlyOnce(template, 'uniform vec2 u_wOffsets[2];', 'uniform vec4 u_wOffsets[2];');
+  template = replaceExactlyOnce(
+    template,
+    '/*FORMULA_FUNCS*/',
+    `${buildDoubleFloatGlslLibrary()}\n/*FORMULA_FUNCS*/`,
+  );
+  const mainIndex = template.indexOf('void main() {');
+  if (mainIndex < 0) {
+    throw new Error('Precision-mode template patch failed: main() not found');
+  }
+  template = template.slice(0, mainIndex) + PRECISION_MAIN;
+  cachedPrecisionTemplate = template;
+  return template;
+}
+
+export function compileFormulaForGpu(ast, options = {}) {
+  const precisionMode =
+    options && typeof options.precisionMode === 'boolean' ? options.precisionMode : isPrecisionModeAst(ast);
   const gpuAst = prepareAstForGpu(ast);
-  const loopLowered = materializeRepeatLoops(gpuAst);
+  const repeatAsLoops = options.repeatAsLoops ?? REPEAT_AS_LOOPS_DEFAULT;
+  const loopLowered = materializeRepeatLoops(gpuAst, { asLoops: precisionMode || repeatAsLoops });
   const preparedAst = materializeComposeMultiples(loopLowered);
   // Compute uniform counts on the pre-materialized AST so repeat count expressions
   // still contribute any finger usage to uniform sizing.
   const uniformCounts = analyzeFingerUniformCounts(gpuAst);
-  const funcs = compileFormulaFunctionsSSA(preparedAst);
-  const fragmentSource = fragmentTemplate
+  const funcs = compileFormulaFunctionsSSA(preparedAst, { precisionMode });
+  const template = precisionMode ? getPrecisionFragmentTemplate() : fragmentTemplate;
+  const fragmentSource = template
     .replace("/*FIXED_OFFSETS_COUNT*/", String(uniformCounts.fixedCount))
     .replace("/*DYNAMIC_OFFSETS_COUNT*/", String(uniformCounts.dynamicCount))
     .replace("/*FORMULA_FUNCS*/", funcs);
-  return { fragmentSource, uniformCounts, gpuAst };
+  return { fragmentSource, uniformCounts, gpuAst, precisionMode };
 }
 
 // =========================
 // Renderer core
 // =========================
 
+// Target GPU time per precision-mode strip, and the size of the first strip
+// before any timing is known (both far below the ~2 s Windows GPU watchdog).
+const PRECISION_TILE_BUDGET_MS = 40;
+const PRECISION_FIRST_TILE_PIXELS = 4096;
+
 export class ReflexCore {
   constructor(canvas, initialAST = createDefaultFormulaAST(), options = {}) {
     const {
       autoRender = true,
       installEventListeners = true,
+      // Precision-mode shaders can take tens of seconds to compile on some
+      // drivers. With this option a normal-precision preview is installed at
+      // once and the precise program is linked in the background, then swapped
+      // in (see onProgramStatus). Off by default: offscreen users (export,
+      // thumbnails) want the final program synchronously.
+      asyncPrecisionCompile = false,
     } = options || {};
 
     this.canvas = canvas;
+    this.asyncPrecisionCompile = Boolean(asyncPrecisionCompile);
+    this._pendingProgram = null;
+    // Optional callback: ({ state: 'compiling' | 'ready' | 'error', error? }).
+    this.onProgramStatus = null;
     this.gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true }) || canvas.getContext('webgl2');
     if (!this.gl) {
       throw new Error('WebGL2 not supported in this browser');
@@ -3659,6 +3847,11 @@ export class ReflexCore {
     this.fingerValues = new Map();
     this.fingerListeners = new Map();
     this.trackballListeners = new Set();
+    // Precision mode (`#precision-mode`): finger values keep significant digits
+    // instead of FINGER_DECIMAL_PLACES decimals, and the shader receives them as
+    // double-float (hi, lo) pairs. Set before URL finger values are applied.
+    this.fingerPrecisionMode = isPrecisionModeAst(initialAST);
+    this.programPrecisionMode = false;
 
     this.fixedUniformCount = 1;
     this.dynamicUniformCount = 1;
@@ -3794,6 +3987,8 @@ export class ReflexCore {
   }
 
   dispose() {
+    this.cancelPrecisionTiledRender();
+    this.cancelPendingProgram();
     // Best-effort cleanup for offscreen renderers (export, tests, etc.).
     if (typeof window !== 'undefined' && this._windowResizeListener) {
       try {
@@ -3910,12 +4105,36 @@ export class ReflexCore {
     // Keep the original AST for display/export. Shader generation will lower
     // `LetBinding` and materialize `ComposeMultiple` on-demand without mutating it.
     this.formulaAST = ast;
+    this.setPrecisionMode(isPrecisionModeAst(ast));
     this._gpuAST = prepareAstForGpu(ast);
     this.rebuildProgram();
     this.render();
   }
 
-  setCompiledFormula({ ast, gpuAst = null, fragmentSource, uniformCounts } = {}) {
+  // Precision mode changes how finger values are rounded (significant digits
+  // instead of fixed decimals). The shader's own mode comes from the compiled
+  // program (see rebuildProgramFromCompiled).
+  setPrecisionMode(enabled) {
+    this.fingerPrecisionMode = Boolean(enabled);
+  }
+
+  isPrecisionMode() {
+    return Boolean(this.fingerPrecisionMode);
+  }
+
+  roundFingerComponent(value) {
+    return this.fingerPrecisionMode ? roundToSignificantDigits(value) : roundFingerComponent(value);
+  }
+
+  setCompiledFormula({
+    ast,
+    gpuAst = null,
+    fragmentSource,
+    uniformCounts,
+    precisionMode,
+    previewFragmentSource = null,
+    previewUniformCounts = null,
+  } = {}) {
     if (!ast || typeof ast !== 'object') {
       throw new Error('setCompiledFormula requires an AST.');
     }
@@ -3929,8 +4148,102 @@ export class ReflexCore {
     // work on the main thread (useful when compiling in a Web Worker).
     this.formulaAST = ast;
     this._gpuAST = gpuAst && typeof gpuAst === 'object' ? gpuAst : prepareAstForGpu(ast);
-    this.rebuildProgramFromCompiled(fragmentSource, uniformCounts);
+    const programPrecision = typeof precisionMode === 'boolean' ? precisionMode : isPrecisionModeAst(ast);
+    this.setPrecisionMode(programPrecision);
+    if (programPrecision && this.asyncPrecisionCompile) {
+      const preview =
+        typeof previewFragmentSource === 'string' && previewUniformCounts
+          ? { fragmentSource: previewFragmentSource, uniformCounts: previewUniformCounts }
+          : compileFormulaForGpu(this._gpuAST, { precisionMode: false });
+      this.installPreviewThenCompile({ fragmentSource, uniformCounts, precisionMode: true }, preview);
+      this.render();
+      return;
+    }
+    this.rebuildProgramFromCompiled(fragmentSource, uniformCounts, programPrecision);
     this.render();
+  }
+
+  isProgramCompilePending() {
+    return Boolean(this._pendingProgram);
+  }
+
+  notifyProgramStatus(status) {
+    if (typeof this.onProgramStatus === 'function') {
+      try {
+        this.onProgramStatus(status);
+      } catch (error) {
+        console.error('onProgramStatus callback failed', error);
+      }
+    }
+  }
+
+  cancelPendingProgram() {
+    const pending = this._pendingProgram;
+    this._pendingProgram = null;
+    if (pending && this.gl && !this.gl.isContextLost?.()) {
+      this.gl.deleteProgram(pending.program);
+      this.gl.deleteShader(pending.vs);
+      this.gl.deleteShader(pending.fs);
+    }
+  }
+
+  // Shows the normal-precision program now and links the precise one in the
+  // background (KHR_parallel_shader_compile when available: the page stays
+  // responsive). The precise program replaces the preview once linked.
+  installPreviewThenCompile(precise, preview) {
+    this.cancelPendingProgram();
+    this.rebuildProgramFromCompiled(preview.fragmentSource, preview.uniformCounts, false);
+    const gl = this.gl;
+    const makeShader = (type, source) => {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      return shader;
+    };
+    const vs = makeShader(gl.VERTEX_SHADER, vertexSource);
+    const fs = makeShader(gl.FRAGMENT_SHADER, precise.fragmentSource);
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    const pending = { program, vs, fs, ...precise, startedAt: Date.now() };
+    this._pendingProgram = pending;
+    this.notifyProgramStatus({ state: 'compiling' });
+
+    const ext = gl.getExtension('KHR_parallel_shader_compile');
+    const finish = () => {
+      if (this._pendingProgram !== pending) return;
+      if (this._contextLost || gl.isContextLost?.()) {
+        this._pendingProgram = null;
+        return;
+      }
+      if (ext && !gl.getProgramParameter(program, ext.COMPLETION_STATUS_KHR)) {
+        schedule();
+        return;
+      }
+      this._pendingProgram = null;
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const info = gl.getShaderInfoLog(fs) || gl.getProgramInfoLog(program) || '(no log)';
+        gl.deleteProgram(program);
+        this.notifyProgramStatus({ state: 'error', error: new Error('Could not build the precision shader:\n' + info) });
+        return;
+      }
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      this.installLinkedProgram(program, pending.fragmentSource, pending.uniformCounts, true);
+      this.notifyProgramStatus({ state: 'ready', ms: Date.now() - pending.startedAt });
+      this.render();
+    };
+    const schedule = () => {
+      if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+        // Without the extension the status query blocks: give the preview a
+        // chance to paint first.
+        window.setTimeout(finish, ext ? 100 : 50);
+      } else {
+        finish();
+      }
+    };
+    schedule();
   }
 
   getFormulaAST() {
@@ -4070,8 +4383,8 @@ export class ReflexCore {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return;
     }
-    const qx = roundFingerComponent(x);
-    const qy = roundFingerComponent(y);
+    const qx = this.roundFingerComponent(x);
+    const qy = this.roundFingerComponent(y);
     if (!Number.isFinite(qx) || !Number.isFinite(qy)) {
       return;
     }
@@ -4100,6 +4413,9 @@ export class ReflexCore {
       if (index >= 0) {
         this.wOffsetsBuffer[index * 2] = qx;
         this.wOffsetsBuffer[index * 2 + 1] = qy;
+        // W0 and W2 share a uniform slot; precision mode rebuilds the slot from
+        // fingerValues, so remember which label it currently holds.
+        (this._wSlotLabels ||= [])[index] = slot;
         this.wOffsetsDirty = true;
       }
     }
@@ -4222,10 +4538,22 @@ export class ReflexCore {
 
   rebuildProgram() {
     const compiled = compileFormulaForGpu(this._gpuAST);
-    this.rebuildProgramFromCompiled(compiled.fragmentSource, compiled.uniformCounts);
+    if (compiled.precisionMode && this.asyncPrecisionCompile) {
+      const preview = compileFormulaForGpu(this._gpuAST, { precisionMode: false });
+      this.installPreviewThenCompile(compiled, preview);
+      return;
+    }
+    this.rebuildProgramFromCompiled(compiled.fragmentSource, compiled.uniformCounts, compiled.precisionMode);
   }
 
-  rebuildProgramFromCompiled(fragmentSource, uniformCounts) {
+  rebuildProgramFromCompiled(fragmentSource, uniformCounts, precisionMode = false) {
+    this.cancelPendingProgram();
+    this.installLinkedProgram(this.createProgram(vertexSource, fragmentSource), fragmentSource, uniformCounts, precisionMode);
+  }
+
+  installLinkedProgram(newProgram, fragmentSource, uniformCounts, precisionMode = false) {
+    this.cancelPrecisionTiledRender();
+    this.programPrecisionMode = Boolean(precisionMode);
     this.fixedUniformCount = uniformCounts.fixedCount;
     this.dynamicUniformCount = uniformCounts.dynamicCount;
     this.wUniformCount = uniformCounts.wCount;
@@ -4239,8 +4567,11 @@ export class ReflexCore {
     this.hydrateUniformBuffersFromFingerValues();
 
     this.lastFragmentSource = fragmentSource;
-    const newProgram = this.createProgram(vertexSource, fragmentSource);
+    const previousProgram = this.program;
     this.program = newProgram;
+    if (previousProgram && previousProgram !== newProgram && !this.gl.isContextLost?.()) {
+      this.gl.deleteProgram(previousProgram);
+    }
     this.gl.useProgram(this.program);
 
     if (!this.vao) {
@@ -4258,6 +4589,8 @@ export class ReflexCore {
     this.uFixedOffsetsLoc = this.gl.getUniformLocation(this.program, 'u_fixedOffsets[0]');
     this.uDynamicOffsetsLoc = this.gl.getUniformLocation(this.program, 'u_dynamicOffsets[0]');
     this.uWOffsetsLoc = this.gl.getUniformLocation(this.program, 'u_wOffsets[0]');
+    this.uOneLoc = this.gl.getUniformLocation(this.program, 'u_one');
+    this.uLoopOneLoc = this.gl.getUniformLocation(this.program, 'u_loopOne');
     this.fixedOffsetsDirty = true;
     this.dynamicOffsetsDirty = true;
     this.wOffsetsDirty = true;
@@ -4286,6 +4619,7 @@ export class ReflexCore {
       if (label === 'W2' && this.activeWSlots?.includes?.('W0')) {
         label = 'W0';
       }
+      (this._wSlotLabels ||= [])[i] = label;
       const value = this.fingerValues.get(label) || this.defaultFingerValue(label);
       this.wOffsetsBuffer[i * 2] = value.x;
       this.wOffsetsBuffer[i * 2 + 1] = value.y;
@@ -4349,7 +4683,53 @@ export class ReflexCore {
     this.gl.uniform2f(this.uMaxLoc, this.viewXMax, this.viewYMax);
   }
 
+  // Precision mode: (re.hi, re.lo, im.hi, im.lo) per finger, built from the
+  // full double values in fingerValues (not the float32 buffers).
+  buildPrecisionOffsetsBuffer(prefix, count) {
+    const out = new Float32Array(Math.max(1, count) * 4);
+    for (let i = 0; i < count; i += 1) {
+      let label = `${prefix}${i + 1}`;
+      if (prefix === 'W' && this._wSlotLabels?.[i]) {
+        // Same slot contents as the float buffer (W0 and W2 share slot 1).
+        label = this._wSlotLabels[i];
+      }
+      const value = this.fingerValues.get(label) || this.defaultFingerValue(label);
+      const [xh, xl] = splitDouble(value.x);
+      const [yh, yl] = splitDouble(value.y);
+      out[i * 4] = xh;
+      out[i * 4 + 1] = xl;
+      out[i * 4 + 2] = yh;
+      out[i * 4 + 3] = yl;
+    }
+    return out;
+  }
+
+  uploadPrecisionFingerUniforms() {
+    if (this.uFixedOffsetsLoc && this.fixedOffsetsDirty) {
+      this.gl.uniform4fv(this.uFixedOffsetsLoc, this.buildPrecisionOffsetsBuffer('F', this.fixedUniformCount));
+      this.fixedOffsetsDirty = false;
+    }
+    if (this.uDynamicOffsetsLoc && this.dynamicOffsetsDirty) {
+      this.gl.uniform4fv(this.uDynamicOffsetsLoc, this.buildPrecisionOffsetsBuffer('D', this.dynamicUniformCount));
+      this.dynamicOffsetsDirty = false;
+    }
+    if (this.uWOffsetsLoc && this.wOffsetsDirty) {
+      this.gl.uniform4fv(this.uWOffsetsLoc, this.buildPrecisionOffsetsBuffer('W', this.wUniformCount));
+      this.wOffsetsDirty = false;
+    }
+  }
+
   uploadFingerUniforms() {
+    if (this.uLoopOneLoc) {
+      this.gl.uniform1f(this.uLoopOneLoc, 1.0);
+    }
+    if (this.uOneLoc) {
+      this.gl.uniform1f(this.uOneLoc, 1.0);
+    }
+    if (this.programPrecisionMode) {
+      this.uploadPrecisionFingerUniforms();
+      return;
+    }
     if (this.uFixedOffsetsLoc && this.fixedOffsetsDirty) {
       this.gl.uniform2fv(
         this.uFixedOffsetsLoc,
@@ -4409,9 +4789,93 @@ export class ReflexCore {
     this.gl.uniform2f(this.uResolutionLoc, this.canvas.width, this.canvas.height);
     this.updateView();
 
+    if (this.programPrecisionMode) {
+      this.startPrecisionTiledRender();
+      return;
+    }
     this.gl.clearColor(0, 0, 0, 1);
     this.gl.clear(this.gl.COLOR_BUFFER_BIT);
     this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+  }
+
+  // Precision-mode shaders can cost ~100x more per pixel. One full-screen draw
+  // may then run for seconds, and Windows resets the GPU when a single draw
+  // exceeds ~2 s (after a few resets Chrome disables WebGL entirely). So the
+  // picture is drawn in horizontal strips, one strip per animation frame, each
+  // sized from the measured cost per pixel to stay near PRECISION_TILE_BUDGET_MS.
+  // The canvas keeps its previous content (preserveDrawingBuffer), so the new
+  // picture paints over the old one from the top down.
+  startPrecisionTiledRender() {
+    this.cancelPrecisionTiledRender();
+    const job = { program: this.program, width: this.canvas.width, height: this.canvas.height, row: 0 };
+    this._precisionJob = job;
+    const step = () => {
+      this._precisionRaf = null;
+      if (this._precisionJob !== job) return;
+      if (!this.drawPrecisionTile(job)) {
+        this._precisionJob = null;
+        return;
+      }
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        this._precisionRaf = window.requestAnimationFrame(step);
+      } else {
+        while (this.drawPrecisionTile(job));
+        this._precisionJob = null;
+      }
+    };
+    step();
+  }
+
+  cancelPrecisionTiledRender() {
+    this._precisionJob = null;
+    if (this._precisionRaf != null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(this._precisionRaf);
+    }
+    this._precisionRaf = null;
+  }
+
+  isPrecisionRenderPending() {
+    return Boolean(this._precisionJob);
+  }
+
+  precisionTileRows(width, remainingRows) {
+    const lastPixels = this._precisionLastTilePixels || PRECISION_FIRST_TILE_PIXELS;
+    const msPerPixel = this._precisionMsPerPixel;
+    let pixels = msPerPixel > 0 ? PRECISION_TILE_BUDGET_MS / msPerPixel : PRECISION_FIRST_TILE_PIXELS;
+    // Grow at most 2x per tile so one bad estimate cannot produce a huge draw.
+    pixels = Math.min(pixels, lastPixels * 2);
+    return Math.max(1, Math.min(remainingRows, Math.floor(pixels / Math.max(1, width))));
+  }
+
+  // Draws the next strip; returns true while strips remain.
+  drawPrecisionTile(job) {
+    const gl = this.gl;
+    if (!gl || job.program !== this.program || this._contextLost || gl.isContextLost?.()) {
+      return false;
+    }
+    if (job.width !== this.canvas.width || job.height !== this.canvas.height) {
+      return false;
+    }
+    const rows = this.precisionTileRows(job.width, job.height - job.row);
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    gl.useProgram(job.program);
+    gl.enable(gl.SCISSOR_TEST);
+    // GL rows count from the bottom; draw from the top of the screen down.
+    gl.scissor(0, job.height - job.row - rows, job.width, rows);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.SCISSOR_TEST);
+    // finish() waits for the GPU, so the elapsed time measures this strip.
+    gl.finish();
+    const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+    const pixels = rows * job.width;
+    const sample = Math.max(elapsed, 0.01) / pixels;
+    // Small strips are dominated by fixed overhead; trust them less.
+    this._precisionMsPerPixel = this._precisionMsPerPixel > 0
+      ? (pixels >= PRECISION_FIRST_TILE_PIXELS ? 0.5 * this._precisionMsPerPixel + 0.5 * sample : Math.max(this._precisionMsPerPixel, sample * 0.5))
+      : sample;
+    this._precisionLastTilePixels = pixels;
+    job.row += rows;
+    return job.row < job.height;
   }
 
   renderToPixelSize(width, height) {
@@ -4446,6 +4910,13 @@ export class ReflexCore {
 
     this.gl.clearColor(0, 0, 0, 1);
     this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+    if (this.programPrecisionMode) {
+      // Same strips as on screen, but synchronously: callers read the pixels next.
+      this.cancelPrecisionTiledRender();
+      const job = { program: this.program, width: w, height: h, row: 0 };
+      while (this.drawPrecisionTile(job));
+      return;
+    }
     this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
   }
 

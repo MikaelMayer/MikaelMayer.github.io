@@ -27,6 +27,7 @@ import {
 import { pruneFingerUrlParams } from './finger-url-prune.mjs';
 import { setupMenuDropdown } from './menu-ui.mjs';
 import { lerp } from './anim-utils.mjs';
+import { formatSignificantDecimal, roundToSignificantDigits } from './precision-mode.mjs';
 
 const canvas = document.getElementById('glcanvas');
 const formulaTextarea = document.getElementById('formula');
@@ -56,6 +57,10 @@ let compileOverlayTimerId = null;
 let compileStatusDelayTimerId = null;
 let compileStatusVisible = false;
 let compileStatusStartedAt = 0;
+// Background precision-shader link (see handleProgramStatus): when it started,
+// or 0 when none is pending. Clearing the compile status restores this one.
+let precisionCompileStartedAt = 0;
+const PRECISION_COMPILE_PHASE = 'Preview shown · compiling precision shader';
 
 function nowMs() {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
@@ -259,6 +264,12 @@ function setCompileOverlayVisible(visible, message = null) {
   }
   if (!visible) {
     clearCompileOverlayPhase();
+    if (precisionCompileStartedAt) {
+      // A precision shader is still linking: keep its status (and elapsed time).
+      setCompileOverlayPhase(PRECISION_COMPILE_PHASE, { resetStart: true });
+      compileOverlayPhaseStartedAt = precisionCompileStartedAt;
+      compileStatusStartedAt = precisionCompileStartedAt;
+    }
     return;
   }
   if (message != null) {
@@ -269,7 +280,7 @@ function setCompileOverlayVisible(visible, message = null) {
 // Show a cold-start loading indicator only if it hangs > 1s.
 setCompileOverlayPhase('Loading…', { resetStart: true });
 
-const APP_VERSION = 48;
+const APP_VERSION = 49;
 const CONTEXT_LOSS_RELOAD_KEY = `reflex4you:contextLossReloaded:v${APP_VERSION}`;
 const RESUME_RELOAD_KEY = `reflex4you:resumeReloaded:v${APP_VERSION}`;
 const LAST_HIDDEN_AT_KEY = `reflex4you:lastHiddenAtMs:v${APP_VERSION}`;
@@ -1912,9 +1923,18 @@ function scheduleFingerDrivenReparse() {
 
 const FINGER_DECIMAL_FACTOR = 10 ** FINGER_DECIMAL_PLACES;
 
+// In precision mode (`#precision-mode`), finger values keep significant
+// digits instead of FINGER_DECIMAL_PLACES decimals so deep zooms survive URLs.
+function isFingerPrecisionMode() {
+  return Boolean(reflexCore?.isPrecisionMode?.());
+}
+
 function roundToFingerPrecision(value) {
   if (!Number.isFinite(value)) {
     return NaN;
+  }
+  if (isFingerPrecisionMode()) {
+    return roundToSignificantDigits(value);
   }
   const rounded = Math.round(value * FINGER_DECIMAL_FACTOR) / FINGER_DECIMAL_FACTOR;
   return Object.is(rounded, -0) ? 0 : rounded;
@@ -1924,6 +1944,9 @@ function formatNumberForDisplay(value) {
   const rounded = roundToFingerPrecision(value);
   if (!Number.isFinite(rounded)) {
     return '?';
+  }
+  if (isFingerPrecisionMode()) {
+    return formatSignificantDecimal(rounded);
   }
   return rounded.toFixed(FINGER_DECIMAL_PLACES).replace(/\.?0+$/, '');
 }
@@ -2762,6 +2785,23 @@ function cancelScheduledApply() {
   scheduledApplyHandleKind = null;
 }
 
+// Status of the background precision-shader link (ReflexCore asyncPrecisionCompile).
+function handleProgramStatus(status) {
+  if (!status) return;
+  if (status.state === 'compiling') {
+    precisionCompileStartedAt = nowMs();
+    setCompileOverlayVisible(false);
+  } else if (status.state === 'ready') {
+    precisionCompileStartedAt = 0;
+    setCompileOverlayVisible(false);
+  } else if (status.state === 'error') {
+    precisionCompileStartedAt = 0;
+    setCompileOverlayVisible(false);
+    console.error(status.error);
+    showError('The precision shader could not be built; showing normal precision.');
+  }
+}
+
 function scheduleApplyCompiledFormula(compiled, { preserveFingerState, updateQuery, applyMode } = {}) {
   if (!compiled || !compiled.ok) {
     return;
@@ -2782,6 +2822,9 @@ function scheduleApplyCompiledFormula(compiled, { preserveFingerState, updateQue
         ast: astForDisplay,
         fragmentSource: compiled.fragmentSource,
         uniformCounts: compiled.uniformCounts,
+        precisionMode: Boolean(compiled.precisionMode),
+        previewFragmentSource: compiled.previewFragmentSource ?? null,
+        previewUniformCounts: compiled.previewUniformCounts ?? null,
       });
 
       if (!preserveFingerState && meta?.nextFingerState) {
@@ -2805,6 +2848,8 @@ function scheduleApplyCompiledFormula(compiled, { preserveFingerState, updateQue
       console.error('Failed to apply compiled formula.', error);
       showError('Unable to render formula.');
     } finally {
+      // A precision shader may still be linking in the background; its status
+      // line is managed by handleProgramStatus.
       setCompileOverlayVisible(false);
     }
   };
@@ -3235,7 +3280,12 @@ async function bootstrapReflexApplication() {
   }
 
   try {
-    reflexCore = new ReflexCore(canvas, initialAST);
+    reflexCore = new ReflexCore(canvas, initialAST, { asyncPrecisionCompile: true });
+    reflexCore.onProgramStatus = handleProgramStatus;
+    if (reflexCore.isProgramCompilePending()) {
+      // The constructor already started the precise program (formula from the URL).
+      handleProgramStatus({ state: 'compiling' });
+    }
   } catch (err) {
     console.error('Failed to initialize Reflex4You renderer', err);
     handleRendererInitializationFailure(err);
@@ -4486,6 +4536,19 @@ async function saveCanvasImage() {
 }
 
 async function ensureCanvasSnapshotReady() {
+  // Save the precise picture, not the preview shown while it compiles.
+  while (reflexCore?.isProgramCompilePending?.()) {
+    await waitForNextFrame();
+  }
+  if (reflexCore?.programPrecisionMode) {
+    // Precision mode draws in strips over several frames (see
+    // startPrecisionTiledRender); wait for the last one. A finished picture
+    // stays in the canvas, so it is not drawn again.
+    while (reflexCore.isPrecisionRenderPending()) {
+      await waitForNextFrame();
+    }
+    return;
+  }
   if (reflexCore) {
     reflexCore.render();
     if (reflexCore.gl && typeof reflexCore.gl.finish === 'function') {
@@ -4528,7 +4591,7 @@ function triggerImageDownload(url, filename, shouldRevoke) {
 
 if ('serviceWorker' in navigator) {
   // Version the SW script URL so updates can't get stuck behind a cached SW script.
-  const SW_URL = './service-worker.js?sw=48.0';
+  const SW_URL = './service-worker.js?sw=49.0';
   window.addEventListener('load', () => {
     navigator.serviceWorker.register(SW_URL).then((registration) => {
       // Auto-activate updated workers so cache/version bumps take effect quickly.

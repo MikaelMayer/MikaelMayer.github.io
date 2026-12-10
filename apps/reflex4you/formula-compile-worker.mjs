@@ -36,12 +36,18 @@ self.onmessage = (event) => {
     const ast = result.value;
     const compileStart = nowMs();
     const compiled = compileFormulaForGpu(ast);
+    // Precision mode: also a normal-precision shader to show while the
+    // precise one compiles (see ReflexCore asyncPrecisionCompile).
+    const preview = compiled.precisionMode ? compileFormulaForGpu(ast, { precisionMode: false }) : null;
     compileMs = nowMs() - compileStart;
     self.postMessage({
       id,
       ok: true,
       fragmentSource: compiled.fragmentSource,
       uniformCounts: compiled.uniformCounts,
+      precisionMode: Boolean(compiled.precisionMode),
+      previewFragmentSource: preview ? preview.fragmentSource : null,
+      previewUniformCounts: preview ? preview.uniformCounts : null,
       timings: {
         workerParseMs: parseMs,
         workerCompileMs: compileMs,

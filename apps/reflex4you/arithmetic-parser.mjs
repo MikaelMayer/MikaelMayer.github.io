@@ -4,6 +4,7 @@ import {
   ParseFailure,
   ParseSeverity,
 } from './parser-primitives.mjs';
+import { detectPrecisionMode } from './precision-mode.mjs';
 import {
   createParser,
   Literal,
@@ -1974,6 +1975,12 @@ function eliminateTopLevelLets(ast, input) {
   return current;
 }
 
+// Names that mean a constant unless a set/let binding or parameter shadows them.
+// The value is a full double; precision mode keeps all of it.
+const BUILTIN_CONSTANTS = new Map([
+  ['pi', { name: 'pi', re: Math.PI, im: 0 }],
+]);
+
 function resolveSetReferences(ast, input) {
   const setEnv = [];
   const letEnv = [];
@@ -2062,6 +2069,22 @@ function resolveSetReferences(ast, input) {
           // Keep the identifier node (so the renderer can still show the name),
           // but tag it so GPU lowering can resolve it later.
           node.__letBinding = letBinding;
+          return null;
+        }
+
+        const builtin = BUILTIN_CONSTANTS.get(node.name);
+        if (builtin) {
+          // Built-in constants apply only when nothing in scope has the name,
+          // so `set pi = 3 in ...` (or a parameter named pi) overrides them.
+          const meta = node.__identifierMeta;
+          const nodeSpan = node.span;
+          const nodeInput = node.input;
+          for (const k of Object.keys(node)) delete node[k];
+          Object.assign(node, Const(builtin.re, builtin.im));
+          node.builtinConstant = builtin.name;
+          node.span = nodeSpan;
+          node.input = nodeInput;
+          if (meta) node.__identifierMeta = meta;
           return null;
         }
 
@@ -3977,6 +4000,10 @@ export function parseFormulaInput(input, options = {}) {
     return repeatValidated;
   }
   parsed.value = repeatValidated;
+  // `#precision-mode` in the header comments selects double-float GPU evaluation.
+  if (detectPrecisionMode(normalized.buffer.slice(normalized.start, normalized.end)) && parsed.value && typeof parsed.value === 'object') {
+    parsed.value.precisionMode = true;
+  }
   return parsed;
 }
 

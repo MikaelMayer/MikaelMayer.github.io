@@ -232,6 +232,15 @@ let f = z^2 + 1 in
 These patterns form a reusable toolkit for building stable, readable, and
 visually accurate mathematical animations in Reflex4You.
 
+## Deep zooms: `#precision-mode`
+
+When a zoom turns blocky or flat (around a width of `1e-5` and below), add
+`#precision-mode` as the first line of the formula. Everything is then
+computed with ~14 significant digits instead of ~7. Expect the first compile of
+a large formula to take a while (a normal-precision preview is shown meanwhile,
+with a status line counting the seconds) and rendering to be slower; see
+README.md for details and limits.
+
 ## Solo selection (`solos=...`)
 
 When a formula has many parameters (finger constants), you can restrict which

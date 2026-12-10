@@ -2,6 +2,7 @@ import { gzipSync } from 'node:zlib';
 import { parseFormulaInput } from '../apps/reflex4you/arithmetic-parser.mjs';
 import { formatCaretIndicator, getCaretSelection } from '../apps/reflex4you/parse-error-format.mjs';
 import { compileFormulaForGpu, FINGER_DECIMAL_PLACES } from '../apps/reflex4you/core-engine.mjs';
+import { detectPrecisionMode, formatSignificantDecimal } from '../apps/reflex4you/precision-mode.mjs';
 
 const DEFAULT_BASE_URL = 'https://mikaelmayer.github.io/apps/reflex4you/index.html';
 const DECIMAL_PLACES = Number.isFinite(FINGER_DECIMAL_PLACES) ? FINGER_DECIMAL_PLACES : 4;
@@ -161,15 +162,19 @@ function roundToPlaces(value) {
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
-function formatNumberForQuery(value) {
+function formatNumberForQuery(value, precisionMode = false) {
+  // `#precision-mode` formulas keep significant digits (deep zooms).
+  if (precisionMode) {
+    return Number.isFinite(value) ? formatSignificantDecimal(value) : null;
+  }
   const rounded = roundToPlaces(value);
   if (!Number.isFinite(rounded)) return null;
   return rounded.toFixed(DECIMAL_PLACES).replace(/\.?0+$/, '');
 }
 
-function formatComplexForQuery(re, im) {
-  const real = formatNumberForQuery(re);
-  const imag = formatNumberForQuery(Math.abs(im));
+function formatComplexForQuery(re, im, precisionMode = false) {
+  const real = formatNumberForQuery(re, precisionMode);
+  const imag = formatNumberForQuery(Math.abs(im), precisionMode);
   if (real == null || imag == null) return null;
   const sign = im >= 0 ? '+' : '-';
   return `${real}${sign}${imag}i`;
@@ -184,7 +189,7 @@ function encodeFormulaToBase64Url(formula) {
     .replace(/=+$/, '');
 }
 
-function normalizeValueMap(input, errors) {
+function normalizeValueMap(input, errors, precisionMode = false) {
   const parseFingerValues = {};
   const queryValues = new Map();
   if (!input || typeof input !== 'object') {
@@ -201,7 +206,7 @@ function normalizeValueMap(input, errors) {
       errors.push(`Invalid complex value for "${label}".`);
       continue;
     }
-    const formatted = formatComplexForQuery(parsed.re, parsed.im);
+    const formatted = formatComplexForQuery(parsed.re, parsed.im, precisionMode);
     if (!formatted) {
       errors.push(`Unable to format complex value for "${label}".`);
       continue;
@@ -295,7 +300,8 @@ export default async function handler(req, res) {
   const warnings = [];
 
   const valuesInput = body?.values ?? body?.fingerValues ?? null;
-  const { parseFingerValues, queryValues } = normalizeValueMap(valuesInput, errors);
+  const precisionMode = detectPrecisionMode(source);
+  const { parseFingerValues, queryValues } = normalizeValueMap(valuesInput, errors, precisionMode);
 
   const animationsInput = body?.animations ?? null;
   const animationIntervals = normalizeAnimations(animationsInput, errors);
@@ -372,8 +378,8 @@ export default async function handler(req, res) {
   }
 
   for (const [label, interval] of animationIntervals.entries()) {
-    const start = formatComplexForQuery(interval.start.re, interval.start.im);
-    const end = formatComplexForQuery(interval.end.re, interval.end.im);
+    const start = formatComplexForQuery(interval.start.re, interval.start.im, precisionMode);
+    const end = formatComplexForQuery(interval.end.re, interval.end.im, precisionMode);
     if (!start || !end) {
       jsonResponse(res, 400, { ok: false, error: `Invalid animation formatting for "${label}".` });
       return;

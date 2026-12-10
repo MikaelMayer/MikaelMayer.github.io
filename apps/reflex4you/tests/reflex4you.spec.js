@@ -613,3 +613,62 @@ test('let-bindings do not break $$ repeat composition in the compiled shader', a
     }).toBe(7);
   }
 });
+
+test('precision mode: shows a preview, then swaps in the double-float shader', async ({ page }) => {
+  const formula = '#precision-mode\nlet step(k, s) = s*s/4 + z in\nrepeat 20 from 0 by step';
+  await page.goto(`/index.html?formulab64=${encodeFormulaToFormulab64(formula)}`);
+  await waitForReflexReady(page);
+  const hasRenderer = await page.evaluate(() => Boolean(window.__reflexCore));
+  test.skip(!hasRenderer, 'Renderer unavailable (no WebGL2 in this browser environment)');
+
+  await expect
+    .poll(() => page.evaluate(() => {
+      const core = window.__reflexCore;
+      return !core.isProgramCompilePending() && core.programPrecisionMode && !core.isPrecisionRenderPending();
+    }), { timeout: 120000 })
+    .toBe(true);
+  const shader = await page.evaluate(() => window.__reflexCore.lastFragmentSource);
+  expect(shader).toContain('vec4 f(vec4 z)');
+  expect(shader).toContain('for (int _loop');
+  await expectNoRendererError(page);
+});
+
+test('precision mode keeps the low-order bits on the GPU', async ({ page }) => {
+  await page.goto('/index.html');
+  await waitForReflexReady(page);
+  const hasRenderer = await page.evaluate(() => Boolean(window.__reflexCore));
+  test.skip(!hasRenderer, 'Renderer unavailable (no WebGL2 in this browser environment)');
+
+  const report = await page.evaluate(async () => {
+    const { runPrecisionGpuCheck } = await import('/tests/precision-gpu-check.mjs');
+    return runPrecisionGpuCheck();
+  });
+  test.skip(!report.results, `GPU check unavailable: ${report.error}`);
+  const byName = Object.fromEntries(report.results.map((r) => [r.name, r]));
+  for (const r of report.results) {
+    expect(r.error, r.name).toBeUndefined();
+  }
+  // Float32 cannot resolve this at all; double-float must.
+  expect(byName['(G(z + 1e-7) - G(z)) * 1e7'].singleError).toBeGreaterThan(0.1);
+  expect(byName['(G(z + 1e-7) - G(z)) * 1e7'].preciseError).toBeLessThan(1e-4);
+  for (const name of ['z*z', 'z/(z+1)', 'exp(z/50)', 'ln(z)', 'sqrt(z)']) {
+    expect(byName[name].preciseError, `${name} on ${report.renderer}`).toBeLessThan(1e-13);
+  }
+  for (const name of ['sin(z)', 'cos(z)']) {
+    expect(byName[name].preciseError, `${name} on ${report.renderer}`).toBeLessThan(1e-12);
+  }
+  expect(byName['Collatz G(z)'].preciseError).toBeLessThan(1e-10);
+});
+
+test('pi is a built-in constant that set can override', async ({ page }) => {
+  await page.goto('/index.html');
+  await waitForReflexReady(page);
+  const hasRenderer = await page.evaluate(() => Boolean(window.__reflexCore));
+  test.skip(!hasRenderer, 'Renderer unavailable (no WebGL2 in this browser environment)');
+  const textarea = page.locator('#formula');
+  await textarea.fill('sin(pi*z)');
+  await expectNoRendererError(page);
+  await expect.poll(() => page.evaluate(() => window.__reflexCore.lastFragmentSource)).toContain('3.14159265');
+  await textarea.fill('set pi = 3 in pi*z');
+  await expectNoRendererError(page);
+});
