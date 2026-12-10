@@ -428,6 +428,11 @@ URLs and the API (instead of 4 decimals), so deep views can be shared.
   enough digits (use `pi` rather than `3.14159`).
 - **Limits:** `gamma` and `fact` stay in single precision; magnitudes below
   ~1e-30 lose their extra digits; the exponent range is that of floats (~1e38).
+- **Device check:** some GPU compilers fuse or reorder float operations and
+  silently drop the extra digits (deep views then look blocky even with
+  `#precision-mode`). Open [`precision-check.html`](./precision-check.html) on
+  the device: it runs each double-float building block on its GPU and reports
+  the errors. It is a standalone page; the app itself does not load it.
 
 ## Formula optimization principles (GPU-friendly)
 
