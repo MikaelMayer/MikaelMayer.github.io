@@ -36,7 +36,7 @@
   <p><button id="copy" type="button" disabled>Copy report</button> <span id="copied"></span></p>
   <pre id="report"></pre>
   <script type="module">
-    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=3';
+    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=4';
 
     const fmt = (v) => (v == null ? '' : v === 0 ? '0' : v.toExponential(1));
     const cell = (text, cls) => {
@@ -46,6 +46,8 @@
       return td;
     };
     function addRow(row) {
+      document.getElementById('device').textContent = `Running… guard variant "${row.variant}" (shaders compile one by one; this can take a few minutes)`;
+      if (row.variant !== 'current') return; // variants are summarised in the report
       const tr = document.createElement('tr');
       tr.append(cell(row.name + (row.note ? ` — ${row.note}` : '')), cell(row.status, row.status));
       tr.append(cell(fmt(row.error), 'num'));
@@ -63,9 +65,9 @@
         const d = result.device;
         document.getElementById('device').textContent =
           `GPU: ${d.renderer}\nVendor: ${d.vendor}\nhighp: ${d.highp}\nParallel compile: ${d.parallelCompile ? 'yes' : 'no'}\n${d.userAgent}`;
-        const failed = result.rows.filter((r) => r.status === 'fail').length;
+        const failed = result.rows.filter((r) => r.status === 'fail' && r.variant === 'current').length;
         const summary = document.getElementById('summary');
-        summary.textContent = failed ? `${failed} test(s) failed` : 'All tests passed';
+        summary.textContent = failed ? `${failed} test(s) failed (see the variants in the report below)` : 'All tests passed';
         summary.className = failed ? 'fail' : 'pass';
       }
       document.getElementById('report').textContent = report;

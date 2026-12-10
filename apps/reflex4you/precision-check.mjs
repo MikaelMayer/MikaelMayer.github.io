@@ -14,7 +14,7 @@ import { splitDouble } from './precision-mode.mjs';
 import { PRECISION_GPU_CASES } from './tests/precision-gpu-check.mjs';
 
 // Bump with every change; shown in the report so stale caches are obvious.
-export const CHECK_VERSION = 3;
+export const CHECK_VERSION = 4;
 
 const f32 = Math.fround;
 const df = (v) => splitDouble(v);
@@ -76,6 +76,17 @@ const PRIMITIVE_CASES = [
       const err = relError(r[0] + r[1], A1 + B1, A1);
       return { error: 0, note: err === 0 ? 'exact (compiler keeps error term)' : `error term lost (${err.toExponential(2)})` };
     },
+  },
+  {
+    name: 'twoSum internals (s, v, a-(s-v), b-v)',
+    info: true,
+    glsl: 'float a = u_a.x * u_one, b = u_b.x * u_one; float s = (a + b) * u_one; float v = (s - a) * u_one; r = vec4(s, v, a - (s - v) * u_one, b - v);',
+    a: [A1, 0, 0, 0],
+    b: [B1, 0, 0, 0],
+    check: (r) => ({
+      error: 0,
+      note: `got ${r.map((v) => v.toPrecision(6)).join(', ')}; want ${[f32(A1 + B1), f32(f32(A1 + B1) - A1), 0, B1].map((v) => v.toPrecision(6)).join(', ')}`,
+    }),
   },
   {
     name: 'df_twoSum',
@@ -184,15 +195,51 @@ function compileProgram(gl, fragment) {
   return program;
 }
 
+// Alternative ways to stop the compiler from simplifying the error-free
+// additions. 'current' is what the app ships; the others replace df_twoSum
+// and df_quickTwoSum, wrapping every intermediate in df_hide().
+export const EFT_VARIANTS = [
+  { key: 'current' },
+  { key: 'bits', decl: 'uniform highp uint u_zeroBits;', hide: 'uintBitsToFloat(floatBitsToUint(x) ^ u_zeroBits)' },
+  { key: 'add0', decl: 'uniform float u_zero;', hide: 'x + u_zero' },
+  { key: 'mulAll', decl: '', hide: 'x * u_one' },
+];
+
+function eftSource(variant) {
+  return `${variant.decl}
+float df_hide(float x) { return ${variant.hide}; }
+vec2 df_quickTwoSum(float a, float b) {
+  float s = df_hide(a + b);
+  float e = df_hide(b - df_hide(s - a));
+  return vec2(s, e);
+}
+vec2 df_twoSum(float a, float b) {
+  a = df_hide(a);
+  b = df_hide(b);
+  float s = df_hide(a + b);
+  float v = df_hide(s - a);
+  float e = df_hide(df_hide(a - df_hide(s - v)) + df_hide(b - v));
+  return vec2(s, e);
+}
+
+`;
+}
+
 // The app's fragment shader for `formula`, without its main() and with a
 // uint output instead of the colour output.
-function shaderPrelude(formula, precision) {
+function shaderPrelude(formula, precision, variant = EFT_VARIANTS[0]) {
   const parsed = parseFormulaInput(precision ? `#precision-mode\n${formula}` : formula);
   if (!parsed.ok) {
     throw new Error(`parse failed: ${parsed.message}`);
   }
   let src = compileFormulaForGpu(parsed.value).fragmentSource;
   src = src.slice(0, src.indexOf('void main() {'));
+  if (precision && variant.hide) {
+    const from = src.indexOf('vec2 df_quickTwoSum(float a, float b) {');
+    const to = src.indexOf('vec2 df_split(float a) {');
+    if (from < 0 || to < from) throw new Error('cannot find df_twoSum to replace');
+    src = src.slice(0, from) + eftSource(variant) + src.slice(to);
+  }
   if (!src.includes('out vec4 outColor;')) {
     throw new Error('unexpected shader layout (no outColor)');
   }
@@ -206,6 +253,10 @@ function setOne(gl, program) {
     const loc = gl.getUniformLocation(program, name);
     if (loc) gl.uniform1f(loc, 1.0);
   }
+  const zero = gl.getUniformLocation(program, 'u_zero');
+  if (zero) gl.uniform1f(zero, 0.0);
+  const zeroBits = gl.getUniformLocation(program, 'u_zeroBits');
+  if (zeroBits) gl.uniform1ui(zeroBits, 0);
 }
 
 function readBits(gl) {
@@ -265,13 +316,21 @@ export async function runPrecisionCheck({ onRow = () => {}, z = { re: 0.37, im: 
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
 
+  for (const variant of EFT_VARIANTS) {
+    await runSuite(gl, variant, z, async (row) => emit({ ...row, variant: variant.key }));
+  }
+  return { device, rows };
+}
+
+async function runSuite(gl, variant, z, emit) {
+  const primary = variant === EFT_VARIANTS[0];
   // Building blocks, all in one program (branch on u_case).
   let prelude;
   try {
-    prelude = shaderPrelude('z', true);
+    prelude = shaderPrelude('z', true, variant);
   } catch (e) {
     await emit({ group: 'blocks', name: 'build precision library', status: 'fail', note: String(e.message || e) });
-    return { device, rows };
+    return;
   }
   const branches = PRIMITIVE_CASES.map((c, i) => `  ${i ? 'else ' : ''}if (u_case == ${i}) { ${c.glsl} }`).join('\n');
   const testMain = `uniform int u_case;\nuniform vec4 u_a;\nuniform vec4 u_b;\nvoid main() {\n  vec4 r = vec4(0.0);\n${branches}\n  outBits = floatBitsToUint(r);\n}\n`;
@@ -312,7 +371,7 @@ export async function runPrecisionCheck({ onRow = () => {}, z = { re: 0.37, im: 
         const main = precision
           ? 'uniform vec4 u_testZ;\nvoid main() { outBits = floatBitsToUint(f(u_testZ)); }\n'
           : 'uniform vec2 u_testZ;\nvoid main() { outBits = floatBitsToUint(vec4(f(u_testZ), 0.0, 0.0)); }\n';
-        const p = compileProgram(gl, shaderPrelude(c.formula, precision) + main);
+        const p = compileProgram(gl, shaderPrelude(c.formula, precision, variant) + main);
         gl.useProgram(p);
         setOne(gl, p);
         const loc = gl.getUniformLocation(p, 'u_testZ');
@@ -328,7 +387,7 @@ export async function runPrecisionCheck({ onRow = () => {}, z = { re: 0.37, im: 
         gl.deleteProgram(p);
         return precision ? { re: r[0] + r[1], im: r[2] + r[3] } : { re: r[0], im: r[1] };
       };
-      const singleError = errorOf(run(false));
+      const singleError = primary ? errorOf(run(false)) : null;
       const preciseError = errorOf(run(true));
       const tol = c.name.startsWith('cancellation') ? 1e-5 : c.name.startsWith('(G(') ? 1e-4 : c.name.startsWith('Collatz G') ? 1e-10 : c.name.startsWith('Collatz view') ? 1e-12 : /sin|cos/.test(c.name) ? 1e-12 : 1e-13;
       await emit({
@@ -343,7 +402,15 @@ export async function runPrecisionCheck({ onRow = () => {}, z = { re: 0.37, im: 
       await emit({ group: 'formulas', name: c.name, status: 'fail', note: String(e.message || e) });
     }
   }
-  return { device, rows };
+}
+
+// Per variant: number of passing rows and the failing ones.
+export function summarizeVariants(rows) {
+  return EFT_VARIANTS.map(({ key }) => {
+    const mine = rows.filter((r) => r.variant === key && r.status !== 'info');
+    const failed = mine.filter((r) => r.status === 'fail');
+    return { key, passed: mine.length - failed.length, total: mine.length, failed };
+  });
 }
 
 export function formatReport({ device, rows, error }) {
@@ -359,11 +426,17 @@ export function formatReport({ device, rows, error }) {
     '',
   ];
   for (const r of rows) {
+    if (r.variant !== EFT_VARIANTS[0].key) continue;
     const parts = [r.status.toUpperCase().padEnd(4), r.name];
     if (r.error != null) parts.push(`err ${fmt(r.error)}`);
     if (r.singleError != null) parts.push(`float ${fmt(r.singleError)}`);
     if (r.note) parts.push(r.note);
     lines.push(parts.join(' | '));
+  }
+  lines.push('', 'Fixes tried (twoSum guard variants):');
+  for (const v of summarizeVariants(rows)) {
+    const fails = v.failed.map((r) => `${r.name} ${r.error != null ? fmt(r.error) : r.note || ''}`).join('; ');
+    lines.push(`${v.key}: ${v.passed}/${v.total} pass${fails ? ` | fails: ${fails}` : ''}`);
   }
   return lines.join('\n');
 }
