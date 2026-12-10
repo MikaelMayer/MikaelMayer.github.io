@@ -13,6 +13,9 @@ import { compileFormulaForGpu } from './core-engine.mjs';
 import { splitDouble } from './precision-mode.mjs';
 import { PRECISION_GPU_CASES } from './tests/precision-gpu-check.mjs';
 
+// Bump with every change; shown in the report so stale caches are obvious.
+export const CHECK_VERSION = 3;
+
 const f32 = Math.fround;
 const df = (v) => splitDouble(v);
 const dfValue = (pair) => pair[0] + pair[1];
@@ -349,7 +352,7 @@ export function formatReport({ device, rows, error }) {
   }
   const fmt = (v) => (v == null ? '' : v === 0 ? '0' : v.toExponential(1));
   const lines = [
-    'Reflex4You precision check',
+    `Reflex4You precision check v${CHECK_VERSION}`,
     `GPU: ${device.renderer} (${device.vendor})`,
     `highp: ${device.highp}; parallel compile: ${device.parallelCompile ? 'yes' : 'no'}`,
     `UA: ${device.userAgent}`,
