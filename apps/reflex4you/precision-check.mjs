@@ -38,6 +38,18 @@ function relError(got, want, scale = Math.max(Math.abs(want), 1e-300)) {
 
 const PRIMITIVE_CASES = [
   {
+    // Harness sanity check: if this fails, no other row means anything.
+    name: 'readback (pass-through of 4 floats)',
+    glsl: 'r = u_a;',
+    exact: true,
+    a: [A1, B1, PA, -PB],
+    b: [0, 0, 0, 0],
+    check: (r) => ({
+      error: [A1, B1, PA, -PB].every((v, i) => r[i] === v) ? 0 : 1,
+      note: `read ${r.map((v) => v.toPrecision(6)).join(', ')}`,
+    }),
+  },
+  {
     name: 'FMA contraction probe: a*b - p',
     info: true,
     glsl: 'float p = u_a.x * u_b.x; r.x = u_a.x * u_b.x - p;',
@@ -181,7 +193,9 @@ function shaderPrelude(formula, precision) {
   if (!src.includes('out vec4 outColor;')) {
     throw new Error('unexpected shader layout (no outColor)');
   }
-  return src.replace('out vec4 outColor;', 'out uvec4 outBits;');
+  // Ints default to mediump in fragment shaders; on Mali that is 16 bits,
+  // which would truncate the float bits. Declare the output highp.
+  return src.replace('out vec4 outColor;', 'precision highp int;\nout highp uvec4 outBits;');
 }
 
 function setOne(gl, program) {
