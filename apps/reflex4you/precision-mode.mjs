@@ -331,9 +331,31 @@ vec2 df_twoSum(float a, float b) {
 }
 `;
 
-export const EFT_MODES = ['float', 'ordered', 'hybrid', 'integer'];
+// 'compact': the integer EFTs with the "sloppy" double-float addition (one
+// twoSum instead of two, absolute error ~2^-48 of the operands instead of
+// relative to the result). Halves the integer code inlined per addition, so
+// big formulas still compile on ARM Mali, where the float EFTs (also in
+// 'ordered' / 'hybrid') lose precision inside large shaders.
+const SLOPPY_DF_ADD = `vec2 df_add(vec2 a, vec2 b) {
+  vec2 s = df_twoSum(a.x, b.x);
+  s.y += a.y + b.y;
+  return df_quickTwoSum(s.x, s.y);
+}
+`;
 
-const EFT_LIBRARIES = { ordered: () => ORDERED_EFT_GLSL, hybrid: () => HYBRID_EFT_GLSL, integer: () => INTEGER_EFT_GLSL };
+export const EFT_MODES = ['float', 'compact', 'ordered', 'hybrid', 'integer'];
+
+const EFT_LIBRARIES = {
+  compact: () => INTEGER_EFT_GLSL,
+  ordered: () => ORDERED_EFT_GLSL,
+  hybrid: () => HYBRID_EFT_GLSL,
+  integer: () => INTEGER_EFT_GLSL,
+};
+
+// When the precise shader of a formula fails to compile in one mode (too
+// large for the driver), the next mode to try: smaller, but possibly less
+// exact on some GPUs.
+export const EFT_COMPILE_FALLBACK = { integer: 'compact', hybrid: 'compact', compact: 'ordered' };
 
 const EFT_REGION = /\/\*DF_EFT_BEGIN\*\/[\s\S]*?\/\*DF_EFT_END\*\//;
 
@@ -350,7 +372,11 @@ export function applyEftMode(source, mode) {
   if (!library || !hasEftRegion(source)) {
     return source;
   }
-  return source.replace(EFT_REGION, () => `/*DF_EFT_BEGIN*/\n${library}/*DF_EFT_END*/`);
+  let out = source.replace(EFT_REGION, () => `/*DF_EFT_BEGIN*/\n${library}/*DF_EFT_END*/`);
+  if (mode === 'compact') {
+    out = out.replace(glslFunction(out, 'df_add'), SLOPPY_DF_ADD);
+  }
+  return out;
 }
 
 export function buildDoubleFloatGlslLibrary() {

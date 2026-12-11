@@ -5,6 +5,8 @@ import { evaluateConstantNode } from './constant-eval.mjs';
 import {
   buildDoubleFloatGlslLibrary,
   applyEftMode,
+  EFT_COMPILE_FALLBACK,
+  EFT_MODES,
   hasEftRegion,
   formatDcLiteral,
   roundToSignificantDigits,
@@ -3817,7 +3819,7 @@ export class ReflexCore {
 
     this.canvas = canvas;
     this.asyncPrecisionCompile = Boolean(asyncPrecisionCompile);
-    this.precisionEftOverride = ['float', 'ordered', 'hybrid', 'integer'].includes(precisionEft) ? precisionEft : null;
+    this.precisionEftOverride = EFT_MODES.includes(precisionEft) ? precisionEft : null;
     this.eftSelection = null;
     this._pendingProgram = null;
     // Optional callback: ({ state: 'compiling' | 'ready' | 'error', error? }).
@@ -4202,6 +4204,14 @@ export class ReflexCore {
   installPreviewThenCompile(precise, preview) {
     this.cancelPendingProgram();
     this.rebuildProgramFromCompiled(preview.fragmentSource, preview.uniformCounts, false);
+    this.compilePreciseProgram(precise, this.currentEftMode());
+  }
+
+  // Links the precise program with the given arithmetic mode in the
+  // background. If the driver cannot build it (typically: too large), retries
+  // with the next smaller mode (EFT_COMPILE_FALLBACK) unless the mode was
+  // forced with ?precision-eft=.
+  compilePreciseProgram(precise, mode) {
     const gl = this.gl;
     const makeShader = (type, source) => {
       const shader = gl.createShader(type);
@@ -4210,14 +4220,14 @@ export class ReflexCore {
       return shader;
     };
     const vs = makeShader(gl.VERTEX_SHADER, vertexSource);
-    const fs = makeShader(gl.FRAGMENT_SHADER, this.fragmentSourceForGpu(precise.fragmentSource));
+    const fs = makeShader(gl.FRAGMENT_SHADER, this.fragmentSourceForGpu(precise.fragmentSource, mode));
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
     gl.linkProgram(program);
     const pending = { program, vs, fs, ...precise, startedAt: Date.now() };
     this._pendingProgram = pending;
-    this.notifyProgramStatus({ state: 'compiling' });
+    this.notifyProgramStatus({ state: 'compiling', mode });
 
     const ext = gl.getExtension('KHR_parallel_shader_compile');
     const finish = () => {
@@ -4234,13 +4244,24 @@ export class ReflexCore {
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
         const info = gl.getShaderInfoLog(fs) || gl.getProgramInfoLog(program) || '(no log)';
         gl.deleteProgram(program);
-        this.notifyProgramStatus({ state: 'error', error: new Error('Could not build the precision shader:\n' + info) });
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        const next = this.precisionEftOverride ? null : EFT_COMPILE_FALLBACK[mode];
+        if (next) {
+          if (typeof console !== 'undefined') {
+            console.warn(`[reflex4you] precision shader failed with ${mode} arithmetic, retrying with ${next}:`, info);
+          }
+          this.compilePreciseProgram(precise, next);
+          return;
+        }
+        this.notifyProgramStatus({ state: 'error', mode, error: new Error('Could not build the precision shader:\n' + info) });
         return;
       }
+      this.programEftMode = mode;
       gl.deleteShader(vs);
       gl.deleteShader(fs);
       this.installLinkedProgram(program, pending.fragmentSource, pending.uniformCounts, true);
-      this.notifyProgramStatus({ state: 'ready', ms: Date.now() - pending.startedAt });
+      this.notifyProgramStatus({ state: 'ready', mode, ms: Date.now() - pending.startedAt });
       this.render();
     };
     const schedule = () => {
@@ -4519,17 +4540,22 @@ export class ReflexCore {
 
   // Precision-mode sources contain a swappable error-free-transformation block;
   // the implementation is chosen once per GPU (see precision-eft-select.mjs).
-  fragmentSourceForGpu(source) {
+  fragmentSourceForGpu(source, mode = null) {
     if (!hasEftRegion(source)) {
       return source;
     }
+    return applyEftMode(source, mode || this.currentEftMode());
+  }
+
+  // The arithmetic mode chosen for this GPU (self-test on first use).
+  currentEftMode() {
     if (!this.eftSelection) {
       this.eftSelection = selectEftMode(this.gl, { override: this.precisionEftOverride });
       if (typeof console !== 'undefined') {
         console.info('[reflex4you] precision mode arithmetic:', this.eftSelection.mode, this.eftSelection);
       }
     }
-    return applyEftMode(source, this.eftSelection.mode);
+    return this.eftSelection.mode;
   }
 
   createShader(type, source) {

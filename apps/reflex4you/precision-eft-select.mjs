@@ -3,15 +3,17 @@
 //
 // A small self-test runs the fast float version on random inputs on this GPU
 // and compares with exact JavaScript results. If every result is exact, the
-// float version is used; otherwise the ordered version (larger operand first,
-// float Fast2Sum), then the hybrid version (integer twoSum) if
-// that is exact, else the full integer version, which is always exact but makes
-// the largest shaders. The decision is cached in localStorage per GPU renderer.
+// float version is used; otherwise the compact integer version (exact on every
+// GPU measured, one integer twoSum per addition). If a formula's shader is too
+// large to compile, core-engine falls back to 'ordered' for that formula (see
+// EFT_COMPILE_FALLBACK). 'ordered' and 'hybrid' are not picked by the test:
+// on ARM Mali they pass it but lose precision inside large shaders. The
+// decision is cached in localStorage per GPU renderer.
 
 import { applyEftMode, buildDoubleFloatGlslLibrary, splitDouble } from './precision-mode.mjs';
 
-const CACHE_PREFIX = 'reflex4you.precisionEft.v4:';
-const MODES = ['float', 'ordered', 'hybrid', 'integer'];
+const CACHE_PREFIX = 'reflex4you.precisionEft.v5:';
+const MODES = ['float', 'compact', 'ordered', 'hybrid', 'integer'];
 const N = 64;
 
 const VERTEX = `#version 300 es
@@ -29,13 +31,17 @@ function seeded(seed) {
 
 const dfValue = (p) => p[0] + p[1];
 
-// [name, glsl computing r.xy from vec2 a, b, input kind, reference, tolerance]
+// [name, glsl computing r.xy from vec2 a, b, input kind, reference, tolerance,
+//  scale?]. The error is relative to scale(a, b) when given (default: the
+// exact result). Additions are judged against the operands' size: the compact
+// mode's addition is accurate to ~2^-48 of the operands, not of the result.
+const operandScale = (a, b) => Math.max(Math.abs(dfValue(a)), Math.abs(dfValue(b)));
 const CASES = [
   ['twoSum (b much smaller)', 'r.xy = df_twoSum(a.x, b.x);', 'tiny', (a, b) => a[0] + b[0], 1e-15],
   ['twoSum', 'r.xy = df_twoSum(a.x, b.x);', 'any', (a, b) => a[0] + b[0], 0],
   ['twoProd', 'r.xy = df_twoProd(a.x, b.x);', 'any', (a, b) => a[0] * b[0], 0],
-  ['df_add', 'r.xy = df_add(a, b);', 'any', (a, b) => dfValue(a) + dfValue(b), 1e-14],
-  ['df_add (b much smaller)', 'r.xy = df_add(a, b);', 'tiny', (a, b) => dfValue(a) + dfValue(b), 1e-14],
+  ['df_add', 'r.xy = df_add(a, b);', 'any', (a, b) => dfValue(a) + dfValue(b), 1e-14, operandScale],
+  ['df_add (b much smaller)', 'r.xy = df_add(a, b);', 'tiny', (a, b) => dfValue(a) + dfValue(b), 1e-14, operandScale],
   ['df_mul', 'r.xy = df_mul(a, b);', 'any', (a, b) => dfValue(a) * dfValue(b), 1e-14],
   ['df_div', 'r.xy = df_div(a, b);', 'any', (a, b) => dfValue(a) / dfValue(b), 1e-14],
 ];
@@ -135,7 +141,7 @@ export function testEft(gl, mode = 'float') {
     const bsLoc = gl.getUniformLocation(program, 'u_bs');
     const random = seeded(20261210);
     const failures = [];
-    for (const [i, [name, , kind, ref, tol]] of CASES.entries()) {
+    for (const [i, [name, , kind, ref, tol, scale]] of CASES.entries()) {
       const { as, bs } = inputs(kind, random);
       gl.uniform1i(caseLoc, i);
       gl.uniform2fv(asLoc, new Float32Array(as.flat()));
@@ -148,7 +154,8 @@ export function testEft(gl, mode = 'float') {
       let worst = 0;
       for (let k = 0; k < N; k += 1) {
         const want = ref(as[k], bs[k]);
-        const error = Math.abs(f[k * 4] + f[k * 4 + 1] - want) / Math.max(Math.abs(want), 1e-300);
+        const size = scale ? scale(as[k], bs[k]) : Math.abs(want);
+        const error = Math.abs(f[k * 4] + f[k * 4 + 1] - want) / Math.max(size, 1e-300);
         if (!(error <= tol)) {
           bad += 1;
           worst = Math.max(worst, Number.isFinite(error) ? error : Infinity);
@@ -202,7 +209,7 @@ function writeCache(key, mode) {
   }
 }
 
-// 'float', 'ordered', 'hybrid' or 'integer' for this GPU. `override` (one of those)
+// 'float', 'compact', 'ordered', 'hybrid' or 'integer' for this GPU. `override` (one of those)
 // skips the test. Returns { mode, source: 'override' | 'cache' | 'test' |
 // 'test-error', failures? } where failures are those of the rejected modes.
 export function selectEftMode(gl, { override = null, useCache = true } = {}) {
@@ -218,7 +225,7 @@ export function selectEftMode(gl, { override = null, useCache = true } = {}) {
   }
   const failures = [];
   try {
-    for (const mode of ['float', 'ordered', 'hybrid']) {
+    for (const mode of ['float', 'compact']) {
       const result = testEft(gl, mode);
       if (result.ok) {
         writeCache(key, mode);

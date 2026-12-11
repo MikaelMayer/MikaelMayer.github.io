@@ -280,7 +280,7 @@ function setCompileOverlayVisible(visible, message = null) {
 // Show a cold-start loading indicator only if it hangs > 1s.
 setCompileOverlayPhase('Loading…', { resetStart: true });
 
-const APP_VERSION = 55;
+const APP_VERSION = 56;
 const CONTEXT_LOSS_RELOAD_KEY = `reflex4you:contextLossReloaded:v${APP_VERSION}`;
 const RESUME_RELOAD_KEY = `reflex4you:resumeReloaded:v${APP_VERSION}`;
 const LAST_HIDDEN_AT_KEY = `reflex4you:lastHiddenAtMs:v${APP_VERSION}`;
@@ -2801,7 +2801,7 @@ function handleProgramStatus(status) {
     console.error(status.error);
     // Include the driver's message (and which arithmetic was used) so that
     // failures on phones can be reported without a debugger.
-    const mode = reflexCore?.eftSelection?.mode || '?';
+    const mode = status.mode || reflexCore?.eftSelection?.mode || '?';
     const detail = String(status.error?.message || status.error || '')
       .replace(/^Could not build the precision shader:\s*/, '')
       .slice(0, 600);
@@ -3290,7 +3290,7 @@ async function bootstrapReflexApplication() {
   try {
     reflexCore = new ReflexCore(canvas, initialAST, {
       asyncPrecisionCompile: true,
-      // ?precision-eft=float|ordered|hybrid|integer forces the precision-mode arithmetic (default: per-GPU self-test).
+      // ?precision-eft=float|compact|ordered|hybrid|integer forces the precision-mode arithmetic (default: per-GPU self-test).
       precisionEft: new URLSearchParams(window.location.search).get('precision-eft'),
     });
     reflexCore.onProgramStatus = handleProgramStatus;
@@ -4603,7 +4603,7 @@ function triggerImageDownload(url, filename, shouldRevoke) {
 
 if ('serviceWorker' in navigator) {
   // Version the SW script URL so updates can't get stuck behind a cached SW script.
-  const SW_URL = './service-worker.js?sw=55.0';
+  const SW_URL = './service-worker.js?sw=56.0';
   window.addEventListener('load', () => {
     navigator.serviceWorker.register(SW_URL).then((registration) => {
       // Auto-activate updated workers so cache/version bumps take effect quickly.

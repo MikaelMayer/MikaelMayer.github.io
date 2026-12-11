@@ -38,7 +38,7 @@
   <p><button id="copy" type="button" disabled>Copy report</button> <span id="copied"></span></p>
   <pre id="report"></pre>
   <script type="module">
-    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=11';
+    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=12';
 
     const fmt = (v) => (v == null ? '' : v === 0 ? '0' : v.toExponential(1));
     const cell = (text, cls) => {
