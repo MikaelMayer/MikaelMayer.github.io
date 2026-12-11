@@ -3817,7 +3817,7 @@ export class ReflexCore {
 
     this.canvas = canvas;
     this.asyncPrecisionCompile = Boolean(asyncPrecisionCompile);
-    this.precisionEftOverride = precisionEft === 'float' || precisionEft === 'integer' ? precisionEft : null;
+    this.precisionEftOverride = ['float', 'hybrid', 'integer'].includes(precisionEft) ? precisionEft : null;
     this.eftSelection = null;
     this._pendingProgram = null;
     // Optional callback: ({ state: 'compiling' | 'ready' | 'error', error? }).

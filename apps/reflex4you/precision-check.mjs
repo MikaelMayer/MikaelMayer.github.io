@@ -15,7 +15,7 @@ import { selectEftMode } from './precision-eft-select.mjs';
 import { PRECISION_GPU_CASES } from './tests/precision-gpu-check.mjs';
 
 // Bump with every change; shown in the report so stale caches are obvious.
-export const CHECK_VERSION = 7;
+export const CHECK_VERSION = 8;
 
 const f32 = Math.fround;
 const df = (v) => splitDouble(v);
@@ -188,7 +188,7 @@ function compileProgram(gl, fragment) {
 // variants; the library has since moved to integer error terms).
 // Both implementations of the error terms (see precision-mode.mjs); the
 // one this GPU's self-test picks is run first and shown in the tables.
-export const EFT_VARIANTS = [{ key: 'float' }, { key: 'integer' }];
+export const EFT_VARIANTS = [{ key: 'float' }, { key: 'hybrid' }, { key: 'integer' }];
 
 // The app's fragment shader for `formula`, without its main() and with a
 // uint output instead of the colour output.
@@ -401,8 +401,8 @@ export async function runPrecisionCheck({ onRow = () => {}, z = { re: 0.37, im: 
   const device = describeDevice(gl);
   const selection = selectEftMode(gl, { useCache: false });
   device.eftMode = selection.mode;
-  device.eftFailures = (selection.failures || []).map((f) => f.error || `${f.name} ${f.bad}/64`).join('; ');
-  if (EFT_VARIANTS[0].key !== selection.mode) EFT_VARIANTS.reverse();
+  device.eftFailures = (selection.failures || []).map((f) => f.error || `${f.mode} ${f.name} ${f.bad}/64`).join('; ');
+  EFT_VARIANTS.sort((a, b) => (b.key === selection.mode) - (a.key === selection.mode));
   const rows = [];
   const emit = async (row) => {
     rows.push(row);
@@ -523,7 +523,7 @@ export function formatReport({ device, rows, error }) {
     `Reflex4You precision check v${CHECK_VERSION}`,
     `GPU: ${device.renderer} (${device.vendor})`,
     `highp: ${device.highp}; parallel compile: ${device.parallelCompile ? 'yes' : 'no'}`,
-    `self-test picks: ${device.eftMode}${device.eftFailures ? ` (float fails: ${device.eftFailures})` : ''}`,
+    `self-test picks: ${device.eftMode}${device.eftFailures ? ` (rejected: ${device.eftFailures})` : ''}`,
     `UA: ${device.userAgent}`,
     '',
   ];

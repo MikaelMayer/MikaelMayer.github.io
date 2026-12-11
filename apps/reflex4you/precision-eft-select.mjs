@@ -3,12 +3,14 @@
 //
 // A small self-test runs the fast float version on random inputs on this GPU
 // and compares with exact JavaScript results. If every result is exact, the
-// float version is used; otherwise the slower-to-compile but always exact
-// integer version. The decision is cached in localStorage per GPU renderer.
+// float version is used; otherwise the hybrid version (integer twoSum only) if
+// that is exact, else the full integer version, which is always exact but makes
+// the largest shaders. The decision is cached in localStorage per GPU renderer.
 
-import { buildDoubleFloatGlslLibrary, splitDouble } from './precision-mode.mjs';
+import { applyEftMode, buildDoubleFloatGlslLibrary, splitDouble } from './precision-mode.mjs';
 
-const CACHE_PREFIX = 'reflex4you.precisionEft.v1:';
+const CACHE_PREFIX = 'reflex4you.precisionEft.v2:';
+const MODES = ['float', 'hybrid', 'integer'];
 const N = 64;
 
 const VERTEX = `#version 300 es
@@ -51,8 +53,8 @@ function inputs(kind, random) {
   return { as, bs };
 }
 
-function fragmentSource() {
-  const lib = buildDoubleFloatGlslLibrary();
+function fragmentSource(mode) {
+  const lib = applyEftMode(buildDoubleFloatGlslLibrary(), mode);
   const from = lib.indexOf('/*DF_EFT_BEGIN*/');
   const to = lib.indexOf('vec2 df_sqrt(vec2 a) {');
   if (from < 0 || to < from) {
@@ -79,10 +81,10 @@ ${branches}
 `;
 }
 
-// Runs the float-version self-test on `gl`. Returns { ok, failures } where
+// Runs the self-test of one EFT mode on `gl`. Returns { ok, failures } where
 // failures lists the cases with inexact results. Restores the GL state it
-// touches. Throws if the test cannot run (caller then picks 'integer').
-export function testFloatEft(gl) {
+// touches. Throws if the test cannot run.
+export function testEft(gl, mode = 'float') {
   const saved = {
     framebuffer: gl.getParameter(gl.FRAMEBUFFER_BINDING),
     viewport: gl.getParameter(gl.VIEWPORT),
@@ -105,7 +107,7 @@ export function testFloatEft(gl) {
     const program = gl.createProgram();
     made.push(() => gl.deleteProgram(program));
     gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX));
-    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource()));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource(mode)));
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       throw new Error(gl.getProgramInfoLog(program) || 'link failed');
@@ -185,7 +187,7 @@ function rendererKey(gl) {
 function readCache(key) {
   try {
     const value = globalThis.localStorage?.getItem(CACHE_PREFIX + key);
-    return value === 'float' || value === 'integer' ? value : null;
+    return MODES.includes(value) ? value : null;
   } catch (_) {
     return null;
   }
@@ -199,10 +201,11 @@ function writeCache(key, mode) {
   }
 }
 
-// 'float' or 'integer' for this GPU. `override` ('float' / 'integer') skips
-// the test. Returns { mode, source: 'override' | 'cache' | 'test', failures? }.
+// 'float', 'hybrid' or 'integer' for this GPU. `override` (one of those)
+// skips the test. Returns { mode, source: 'override' | 'cache' | 'test' |
+// 'test-error', failures? } where failures are those of the rejected modes.
 export function selectEftMode(gl, { override = null, useCache = true } = {}) {
-  if (override === 'float' || override === 'integer') {
+  if (MODES.includes(override)) {
     return { mode: override, source: 'override' };
   }
   const key = rendererKey(gl);
@@ -212,13 +215,21 @@ export function selectEftMode(gl, { override = null, useCache = true } = {}) {
       return { mode: cached, source: 'cache' };
     }
   }
+  const failures = [];
   try {
-    const result = testFloatEft(gl);
-    const mode = result.ok ? 'float' : 'integer';
-    writeCache(key, mode);
-    return { mode, source: 'test', failures: result.failures };
+    for (const mode of ['float', 'hybrid']) {
+      const result = testEft(gl, mode);
+      if (result.ok) {
+        writeCache(key, mode);
+        return { mode, source: 'test', failures };
+      }
+      failures.push(...result.failures.map((f) => ({ ...f, mode })));
+    }
+    writeCache(key, 'integer');
+    return { mode: 'integer', source: 'test', failures };
   } catch (error) {
     // Could not run the test (not cached: it may work next time).
-    return { mode: 'integer', source: 'test-error', failures: [{ name: 'self-test', error: String(error?.message || error) }] };
+    failures.push({ name: 'self-test', error: String(error?.message || error) });
+    return { mode: 'integer', source: 'test-error', failures };
   }
 }

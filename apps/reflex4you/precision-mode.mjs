@@ -273,6 +273,36 @@ vec2 df_twoProd(float a, float b) {
 }
 `;
 
+// Text of one GLSL function `vec2 name(...) { ... }` (top-level braces only).
+function glslFunction(source, name) {
+  const start = source.indexOf(`vec2 ${name}(`);
+  const end = source.indexOf('\n}\n', start);
+  if (start < 0 || end < 0) {
+    throw new Error(`GLSL function ${name} not found`);
+  }
+  return source.slice(start, end + 3);
+}
+
+// HYBRID_EFT_GLSL: integer twoSum, float quickTwoSum and twoProd. On ARM Mali
+// only the float twoSum comes out wrong, and the integer versions of all three
+// make big formulas too large for its compiler ("Fragment shader is not
+// compiled" with no log). The self-test checks this mix before using it.
+export const HYBRID_EFT_GLSL = (() => {
+  let text = INTEGER_EFT_GLSL;
+  text = text.replace(glslFunction(text, 'df_quickTwoSum'), '');
+  text = text.replace(glslFunction(text, 'df_twoProd'), '');
+  return [
+    text.trimEnd(),
+    '',
+    '// Float-only quickTwoSum, split and twoProd (as in FLOAT_EFT_GLSL).',
+    glslFunction(FLOAT_EFT_GLSL, 'df_quickTwoSum'),
+    glslFunction(FLOAT_EFT_GLSL, 'df_split'),
+    glslFunction(FLOAT_EFT_GLSL, 'df_twoProd'),
+  ].join('\n');
+})();
+
+export const EFT_MODES = ['float', 'hybrid', 'integer'];
+
 const EFT_REGION = /\/\*DF_EFT_BEGIN\*\/[\s\S]*?\/\*DF_EFT_END\*\//;
 
 // True if the fragment source contains the swappable EFT region.
@@ -283,8 +313,12 @@ export function hasEftRegion(source) {
 // Returns the fragment source using the given EFT implementation
 // ('float' keeps it unchanged, 'integer' swaps in INTEGER_EFT_GLSL).
 export function applyEftMode(source, mode) {
-  if (mode !== 'integer' || !hasEftRegion(source)) {
+  if ((mode !== 'integer' && mode !== 'hybrid') || !hasEftRegion(source)) {
     return source;
+  }
+  if (mode === 'hybrid') {
+    return source.replace(EFT_REGION, () => `/*DF_EFT_BEGIN*/
+${HYBRID_EFT_GLSL}/*DF_EFT_END*/`);
   }
   return source.replace(EFT_REGION, () => `/*DF_EFT_BEGIN*/
 ${INTEGER_EFT_GLSL}/*DF_EFT_END*/`);
