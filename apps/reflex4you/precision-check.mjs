@@ -15,7 +15,7 @@ import { selectEftMode } from './precision-eft-select.mjs';
 import { PRECISION_GPU_CASES } from './tests/precision-gpu-check.mjs';
 
 // Bump with every change; shown in the report so stale caches are obvious.
-export const CHECK_VERSION = 12;
+export const CHECK_VERSION = 13;
 
 const f32 = Math.fround;
 const df = (v) => splitDouble(v);
@@ -188,7 +188,7 @@ function compileProgram(gl, fragment) {
 // variants; the library has since moved to integer error terms).
 // Both implementations of the error terms (see precision-mode.mjs); the
 // one this GPU's self-test picks is run first and shown in the tables.
-export const EFT_VARIANTS = [{ key: 'float' }, { key: 'compact' }, { key: 'ordered' }, { key: 'integer' }];
+export const EFT_VARIANTS = [{ key: 'float' }, { key: 'compact' }, { key: 'barrier' }, { key: 'ordered' }];
 
 // The app's fragment shader for `formula`, without its main() and with a
 // uint output instead of the colour output.

@@ -12,8 +12,8 @@
 
 import { applyEftMode, buildDoubleFloatGlslLibrary, splitDouble } from './precision-mode.mjs';
 
-const CACHE_PREFIX = 'reflex4you.precisionEft.v5:';
-const MODES = ['float', 'compact', 'ordered', 'hybrid', 'integer'];
+const CACHE_PREFIX = 'reflex4you.precisionEft.v6:';
+const MODES = ['float', 'compact', 'barrier', 'ordered', 'hybrid', 'integer'];
 const N = 64;
 
 const VERTEX = `#version 300 es

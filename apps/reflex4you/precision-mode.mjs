@@ -331,6 +331,51 @@ vec2 df_twoSum(float a, float b) {
 }
 `;
 
+// BARRIER_EFT_GLSL: float EFTs whose intermediate results pass through
+// df_bar, an XOR of their bits with a zero the compiler cannot predict
+// (derived from the uniform u_one). The compiler then cannot rewrite
+// (a + b) - a into b, which is what ARM Mali does inside large shaders (the
+// u_one multiplications alone are not enough there). One integer op per
+// barrier instead of ~40 for the integer twoSum. twoProdSafe stays integer.
+export const BARRIER_EFT_GLSL = (() => {
+  let text = HYBRID_EFT_GLSL;
+  for (const name of ['df_twoSum', 'df_quickTwoSum', 'df_split', 'df_twoProd']) {
+    text = text.replace(glslFunction(text, name), '');
+  }
+  return `${text.trimEnd()}
+
+float df_bar(float x) {
+  return uintBitsToFloat(floatBitsToUint(x) ^ (floatBitsToUint(u_one) ^ 0x3F800000u));
+}
+
+vec2 df_quickTwoSum(float a, float b) {
+  // Requires |a| >= |b| (Fast2Sum).
+  float s = df_bar(a + b);
+  float e = b - df_bar(s - a);
+  return vec2(s, e);
+}
+
+vec2 df_twoSum(float a, float b) {
+  bool swap = abs(a) < abs(b);
+  return df_quickTwoSum(swap ? b : a, swap ? a : b);
+}
+
+vec2 df_split(float a) {
+  float t = df_bar(a * 4097.0);
+  float hi = t - df_bar(t - a);
+  return vec2(hi, a - hi);
+}
+
+vec2 df_twoProd(float a, float b) {
+  float p = df_bar(a * b);
+  vec2 sa = df_split(a);
+  vec2 sb = df_split(b);
+  float err = ((sa.x * sb.x - p) + sa.x * sb.y + sa.y * sb.x) + sa.y * sb.y;
+  return vec2(p, err);
+}
+`;
+})();
+
 // 'compact': the integer EFTs with the "sloppy" double-float addition (one
 // twoSum instead of two, absolute error ~2^-48 of the operands instead of
 // relative to the result). Halves the integer code inlined per addition, so
@@ -343,10 +388,11 @@ const SLOPPY_DF_ADD = `vec2 df_add(vec2 a, vec2 b) {
 }
 `;
 
-export const EFT_MODES = ['float', 'compact', 'ordered', 'hybrid', 'integer'];
+export const EFT_MODES = ['float', 'compact', 'barrier', 'ordered', 'hybrid', 'integer'];
 
 const EFT_LIBRARIES = {
   compact: () => INTEGER_EFT_GLSL,
+  barrier: () => BARRIER_EFT_GLSL,
   ordered: () => ORDERED_EFT_GLSL,
   hybrid: () => HYBRID_EFT_GLSL,
   integer: () => INTEGER_EFT_GLSL,
@@ -355,7 +401,7 @@ const EFT_LIBRARIES = {
 // When the precise shader of a formula fails to compile in one mode (too
 // large for the driver), the next mode to try: smaller, but possibly less
 // exact on some GPUs.
-export const EFT_COMPILE_FALLBACK = { integer: 'compact', hybrid: 'compact', compact: 'ordered' };
+export const EFT_COMPILE_FALLBACK = { integer: 'compact', hybrid: 'compact', compact: 'barrier', barrier: 'ordered' };
 
 const EFT_REGION = /\/\*DF_EFT_BEGIN\*\/[\s\S]*?\/\*DF_EFT_END\*\//;
 
