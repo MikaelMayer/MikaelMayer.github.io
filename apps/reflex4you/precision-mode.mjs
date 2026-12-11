@@ -185,6 +185,13 @@ vec2 df_twoProd(float a, float b) {
   float err = ((sa.x * sb.x - p) + sa.x * sb.y + sa.y * sb.x) + sa.y * sb.y;
   return vec2(p, err);
 }
+
+// df_twoProdSafe is used where a compiler may simplify the product, e.g.
+// b * (a / b) -> a in df_div, or k * (pi/2) in argument reduction. Here it is
+// the same as df_twoProd; HYBRID_EFT_GLSL makes it the integer version.
+vec2 df_twoProdSafe(float a, float b) {
+  return df_twoProd(a, b);
+}
 `;
 
 export const INTEGER_EFT_GLSL = `// The rounding error of one float addition or multiplication is computed with
@@ -271,6 +278,13 @@ vec2 df_twoProd(float a, float b) {
   bool special = ea == 0 || eb == 0 || ep == 0 || ep == 255 || k < 0 || k > 31;
   return vec2(p, special ? 0.0 : e);
 }
+
+// df_twoProdSafe is used where a compiler may simplify the product, e.g.
+// b * (a / b) -> a in df_div, or k * (pi/2) in argument reduction. Here it is
+// the same as df_twoProd; HYBRID_EFT_GLSL makes it the integer version.
+vec2 df_twoProdSafe(float a, float b) {
+  return df_twoProd(a, b);
+}
 `;
 
 // Text of one GLSL function `vec2 name(...) { ... }` (top-level braces only).
@@ -283,14 +297,17 @@ function glslFunction(source, name) {
   return source.slice(start, end + 3);
 }
 
-// HYBRID_EFT_GLSL: integer twoSum, float quickTwoSum and twoProd. On ARM Mali
-// only the float twoSum comes out wrong, and the integer versions of all three
-// make big formulas too large for its compiler ("Fragment shader is not
-// compiled" with no log). The self-test checks this mix before using it.
+// HYBRID_EFT_GLSL: integer twoSum and integer twoProdSafe; float quickTwoSum
+// and float twoProd (used by df_mul, the most frequent product). On ARM Mali
+// the float twoSum and the products in df_div / argument reduction come out
+// wrong, and the all-integer library makes big formulas too large for its
+// compiler ("Fragment shader is not compiled" with no log). The self-test
+// checks this mix before using it.
 export const HYBRID_EFT_GLSL = (() => {
   let text = INTEGER_EFT_GLSL;
   text = text.replace(glslFunction(text, 'df_quickTwoSum'), '');
-  text = text.replace(glslFunction(text, 'df_twoProd'), '');
+  text = text.replace(glslFunction(text, 'df_twoProdSafe'), '');
+  text = text.replace('vec2 df_twoProd(float a, float b) {', 'vec2 df_twoProdSafe(float a, float b) {');
   return [
     text.trimEnd(),
     '',
@@ -375,7 +392,7 @@ vec2 df_mul(vec2 a, vec2 b) {
 }
 
 vec2 df_mul_f(vec2 a, float b) {
-  vec2 p = df_twoProd(a.x, b);
+  vec2 p = df_twoProdSafe(a.x, b);
   p.y += a.y * b;
   return df_quickTwoSum(p.x, p.y);
 }
@@ -396,7 +413,7 @@ vec2 df_sqrt(vec2 a) {
   }
   float x = inversesqrt(a.x);
   float ax = a.x * x;
-  vec2 r = df_sub(a, df_twoProd(ax, ax));
+  vec2 r = df_sub(a, df_twoProdSafe(ax, ax));
   vec2 s = df_twoSum(ax, r.x * (x * 0.5));
   vec2 r2 = df_sub(a, df_mul(s, s));
   return df_add(s, vec2(r2.x * (0.5 / s.x), 0.0));
@@ -431,9 +448,9 @@ vec2 df_exp(vec2 a) {
   }
   float k = floor(a.x / DF_LN2.x + 0.5);
   // Cody-Waite: each k * word is exact (twoProd), so no rounding at the scale of a.
-  vec2 r = df_sub(a, df_twoProd(k, DF_LN2.x));
-  r = df_sub(r, df_twoProd(k, DF_LN2.y));
-  r = df_sub(r, df_twoProd(k, DF_LN2_TAIL));
+  vec2 r = df_sub(a, df_twoProdSafe(k, DF_LN2.x));
+  r = df_sub(r, df_twoProdSafe(k, DF_LN2.y));
+  r = df_sub(r, df_twoProdSafe(k, DF_LN2_TAIL));
   // e^a = 2^k * e^r with |r| <= ln(2)/2; Taylor through r^15 (no squaring,
   // which would amplify the relative error).
   vec2 p = DF_INV_FACT[15];
@@ -459,9 +476,9 @@ vec2 df_ln(vec2 a) {
 void df_sincos(vec2 a, out vec2 s, out vec2 c) {
   float k = floor(a.x / DF_PI_2.x + 0.5);
   // Cody-Waite: each k * word is exact (twoProd), so no rounding at the scale of a.
-  vec2 r = df_sub(a, df_twoProd(k, DF_PI_2.x));
-  r = df_sub(r, df_twoProd(k, DF_PI_2.y));
-  r = df_sub(r, df_twoProd(k, DF_PI_2_TAIL));
+  vec2 r = df_sub(a, df_twoProdSafe(k, DF_PI_2.x));
+  r = df_sub(r, df_twoProdSafe(k, DF_PI_2.y));
+  r = df_sub(r, df_twoProdSafe(k, DF_PI_2_TAIL));
   vec2 r2 = df_mul(r, r);
   vec2 ps = DF_INV_FACT[17];
   vec2 pc = -DF_INV_FACT[18];

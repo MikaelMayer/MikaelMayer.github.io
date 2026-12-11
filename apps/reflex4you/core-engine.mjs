@@ -3736,8 +3736,8 @@ const PRECISION_MAIN = `void main() {
   // The pixel position is computed in double-float: z = u_min + uv * span.
   vec2 span = u_max - u_min;
   vec4 z = vec4(
-    df_add(vec2(u_min.x, 0.0), df_twoProd(uv.x, span.x)),
-    df_add(vec2(u_min.y, 0.0), df_twoProd(uv.y, span.y))
+    df_add(vec2(u_min.x, 0.0), df_twoProdSafe(uv.x, span.x)),
+    df_add(vec2(u_min.y, 0.0), df_twoProdSafe(uv.y, span.y))
   );
 
   vec4 w = f(z);

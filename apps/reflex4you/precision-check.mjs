@@ -15,7 +15,7 @@ import { selectEftMode } from './precision-eft-select.mjs';
 import { PRECISION_GPU_CASES } from './tests/precision-gpu-check.mjs';
 
 // Bump with every change; shown in the report so stale caches are obvious.
-export const CHECK_VERSION = 8;
+export const CHECK_VERSION = 9;
 
 const f32 = Math.fround;
 const df = (v) => splitDouble(v);
