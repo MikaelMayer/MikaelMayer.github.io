@@ -3749,6 +3749,9 @@ function getPrecisionFragmentTemplate() {
     return cachedPrecisionTemplate;
   }
   let template = fragmentTemplate;
+  // Fragment-shader ints default to mediump, which is 16 bits on Mali GPUs;
+  // df_pow2 shifts by 23 bits and needs 32-bit ints.
+  template = replaceExactlyOnce(template, 'precision highp float;\n', 'precision highp float;\nprecision highp int;\n');
   // Finger uniforms carry (re.hi, re.lo, im.hi, im.lo).
   template = replaceExactlyOnce(template, 'uniform vec2 u_fixedOffsets[', 'uniform vec4 u_fixedOffsets[');
   template = replaceExactlyOnce(template, 'uniform vec2 u_dynamicOffsets[', 'uniform vec4 u_dynamicOffsets[');

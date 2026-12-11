@@ -31,12 +31,14 @@
   <div id="summary"></div>
   <h2>Building blocks</h2>
   <table><thead><tr><th>Test</th><th>Result</th><th>Error</th></tr></thead><tbody id="blocks"></tbody></table>
+  <h2>Random inputs (64 per row, worst case shown)</h2>
+  <table><thead><tr><th>Block</th><th>Result</th><th>Worst error</th></tr></thead><tbody id="sweep"></tbody></table>
   <h2>Formulas</h2>
   <table><thead><tr><th>Formula</th><th>Result</th><th>Precision err</th><th>Float err</th></tr></thead><tbody id="formulas"></tbody></table>
   <p><button id="copy" type="button" disabled>Copy report</button> <span id="copied"></span></p>
   <pre id="report"></pre>
   <script type="module">
-    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=4';
+    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=5';
 
     const fmt = (v) => (v == null ? '' : v === 0 ? '0' : v.toExponential(1));
     const cell = (text, cls) => {

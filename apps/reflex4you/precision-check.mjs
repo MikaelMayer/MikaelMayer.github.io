@@ -14,7 +14,7 @@ import { splitDouble } from './precision-mode.mjs';
 import { PRECISION_GPU_CASES } from './tests/precision-gpu-check.mjs';
 
 // Bump with every change; shown in the report so stale caches are obvious.
-export const CHECK_VERSION = 4;
+export const CHECK_VERSION = 5;
 
 const f32 = Math.fround;
 const df = (v) => splitDouble(v);
@@ -244,8 +244,9 @@ function shaderPrelude(formula, precision, variant = EFT_VARIANTS[0]) {
     throw new Error('unexpected shader layout (no outColor)');
   }
   // Ints default to mediump in fragment shaders; on Mali that is 16 bits,
-  // which would truncate the float bits. Declare the output highp.
-  return src.replace('out vec4 outColor;', 'precision highp int;\nout highp uvec4 outBits;');
+  // which would truncate the float bits. Declare the output highp, but do not
+  // change the default int precision: the library must work as the app ships it.
+  return src.replace('out vec4 outColor;', 'out highp uvec4 outBits;');
 }
 
 function setOne(gl, program) {
@@ -266,6 +267,134 @@ function readBits(gl) {
   return Array.from(new Float32Array(out.buffer));
 }
 
+let singlePixelFramebuffer = null;
+
+// --- random-input sweep ----------------------------------------------------
+// Each building block on SWEEP_N inputs (one per pixel of an N x 1 target),
+// log-uniform magnitudes, random signs. Reports the worst relative error and
+// the input that produced it.
+const SWEEP_N = 64;
+
+function seededRandom(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SWEEP_CASES = [
+  // [name, glsl computing r.xy from vec2 a, b, input generator, reference, tolerance]
+  ['twoSum (b much smaller)', 'r.xy = df_twoSum(a.x, b.x);', 'tiny', (a, b) => a[0] + b[0], 1e-15],
+  ['quickTwoSum (b much smaller)', 'r.xy = df_quickTwoSum(a.x, b.x);', 'tiny', (a, b) => a[0] + b[0], 1e-15],
+  ['twoSum (similar sizes)', 'r.xy = df_twoSum(a.x, b.x);', 'any', (a, b) => a[0] + b[0], 0],
+  ['twoProd', 'r.xy = df_twoProd(a.x, b.x);', 'any', (a, b) => a[0] * b[0], 0],
+  ['df_add', 'r.xy = df_add(a, b);', 'any', (a, b) => dfValue(a) + dfValue(b), 1e-14],
+  ['df_add (b much smaller)', 'r.xy = df_add(a, b);', 'tiny', (a, b) => dfValue(a) + dfValue(b), 1e-14],
+  ['df_mul', 'r.xy = df_mul(a, b);', 'any', (a, b) => dfValue(a) * dfValue(b), 1e-14],
+  ['df_mul_f', 'r.xy = df_mul_f(a, b.x);', 'any', (a, b) => dfValue(a) * b[0], 1e-14],
+  ['float divide a.x / b.x', 'r.x = a.x / b.x;', 'any', (a, b) => a[0] / b[0], 2.4e-7],
+  ['df_div', 'r.xy = df_div(a, b);', 'any', (a, b) => dfValue(a) / dfValue(b), 1e-14],
+  ['df_sqrt', 'r.xy = df_sqrt(a);', 'pos', (a) => Math.sqrt(dfValue(a)), 1e-14],
+  ['df_exp', 'r.xy = df_exp(a);', 'small', (a) => Math.exp(dfValue(a)), 1e-14],
+  ['df_ln', 'r.xy = df_ln(a);', 'pos', (a) => Math.log(dfValue(a)), 1e-14],
+  ['float log', 'r.x = log(a.x);', 'pos', (a) => Math.log(a[0]), 1e-6],
+];
+
+function sweepInputs(kind, random) {
+  const mag = (lo, hi) => Math.exp(Math.log(lo) + random() * (Math.log(hi) - Math.log(lo)));
+  const sign = () => (random() < 0.5 ? -1 : 1);
+  const as = [];
+  const bs = [];
+  for (let i = 0; i < SWEEP_N; i += 1) {
+    let a;
+    let b;
+    if (kind === 'tiny') {
+      a = sign() * mag(1e-3, 1e3);
+      b = a * sign() * mag(1e-12, 1e-7);
+    } else if (kind === 'pos') {
+      a = mag(1e-3, 1e4);
+      b = 1;
+    } else if (kind === 'small') {
+      a = sign() * mag(1e-3, 40);
+      b = 1;
+    } else {
+      a = sign() * mag(1e-3, 1e3);
+      b = sign() * mag(1e-3, 1e3);
+    }
+    as.push(df(a));
+    bs.push(df(b));
+  }
+  return { as, bs };
+}
+
+async function runSweep(gl, emit) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, SWEEP_N, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.viewport(0, 0, SWEEP_N, 1);
+  const branches = SWEEP_CASES.map(([, glsl], i) => `  ${i ? 'else ' : ''}if (u_case == ${i}) { ${glsl} }`).join('\n');
+  const main = `uniform int u_case;
+uniform vec2 u_as[${SWEEP_N}];
+uniform vec2 u_bs[${SWEEP_N}];
+void main() {
+  int idx = int(gl_FragCoord.x);
+  vec2 a = u_as[idx];
+  vec2 b = u_bs[idx];
+  vec4 r = vec4(0.0);
+${branches}
+  outBits = floatBitsToUint(r);
+}
+`;
+  const program = compileProgram(gl, shaderPrelude('z', true) + main);
+  gl.useProgram(program);
+  setOne(gl, program);
+  const caseLoc = gl.getUniformLocation(program, 'u_case');
+  const asLoc = gl.getUniformLocation(program, 'u_as');
+  const bsLoc = gl.getUniformLocation(program, 'u_bs');
+  const random = seededRandom(12345);
+  for (const [i, [name, , kind, ref, tol]] of SWEEP_CASES.entries()) {
+    const { as, bs } = sweepInputs(kind, random);
+    gl.uniform1i(caseLoc, i);
+    gl.uniform2fv(asLoc, new Float32Array(as.flat()));
+    gl.uniform2fv(bsLoc, new Float32Array(bs.flat()));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const out = new Uint32Array(SWEEP_N * 4);
+    gl.readPixels(0, 0, SWEEP_N, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, out);
+    const f = new Float32Array(out.buffer);
+    let worst = { error: -1 };
+    let fails = 0;
+    for (let k = 0; k < SWEEP_N; k += 1) {
+      const want = ref(as[k], bs[k]);
+      const got = f[k * 4] + f[k * 4 + 1];
+      const error = Math.abs(got - want) / Math.max(Math.abs(want), name === 'float log' ? 1 : 1e-300);
+      if (!(error <= tol)) fails += 1;
+      if (!(error <= worst.error)) worst = { error, k, got, want, hi: f[k * 4], lo: f[k * 4 + 1] };
+    }
+    const a = as[worst.k];
+    const b = bs[worst.k];
+    await emit({
+      group: 'sweep',
+      name,
+      status: fails ? 'fail' : 'pass',
+      error: worst.error,
+      tol,
+      note: fails
+        ? `${fails}/${SWEEP_N} bad; worst a=(${a[0]}, ${a[1]}) b=(${b[0]}, ${b[1]}) got (${worst.hi}, ${worst.lo})`
+        : '',
+    });
+  }
+  gl.deleteProgram(program);
+  gl.deleteFramebuffer(fb);
+  gl.deleteTexture(tex);
+}
+
 function setupContext() {
   const canvas = document.createElement('canvas');
   canvas.width = 1;
@@ -280,6 +409,7 @@ function setupContext() {
   const fb = gl.createFramebuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  singlePixelFramebuffer = fb;
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
     return { error: 'RGBA32UI render target is not supported.' };
   }
@@ -316,6 +446,13 @@ export async function runPrecisionCheck({ onRow = () => {}, z = { re: 0.37, im: 
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
 
+  try {
+    await runSweep(gl, (row) => emit({ ...row, variant: 'current' }));
+  } catch (e) {
+    await emit({ group: 'sweep', variant: 'current', name: 'sweep', status: 'fail', note: String(e.message || e) });
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, singlePixelFramebuffer);
+  gl.viewport(0, 0, 1, 1);
   for (const variant of EFT_VARIANTS) {
     await runSuite(gl, variant, z, async (row) => emit({ ...row, variant: variant.key }));
   }
