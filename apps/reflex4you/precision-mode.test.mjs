@@ -135,7 +135,7 @@ for (const builtinError of [0, 3e-7]) {
   });
 }
 
-test('double-float resolves differences that float32 cannot (Viktor Kuncak\'s Collatz zoom)', () => {
+test('double-float resolves differences that float32 cannot (deep Collatz zoom)', () => {
   // Two points 1e-10 apart near 111.52 + 1.87i: identical in float32,
   // distinct in double-float, and G evaluated on both matches doubles.
   const a = 111.51986064;
