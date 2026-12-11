@@ -84,7 +84,10 @@ export class CpuRefiner {
     const snapshot = core.cpuRenderSnapshot(compiled.uniformCounts);
     const canvas = core.canvas;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
-    return JSON.stringify([this.compiled.id, snapshot.uniforms, core.baseHalfSpan, canvas.clientWidth, canvas.clientHeight, dpr]);
+    // Only the uniforms the formula reads (rotation sensors change constantly).
+    const { fixed, dynamic, w, ...rotations } = snapshot.uniforms;
+    const used = (compiled.usedRotations || []).map((name) => rotations[name]);
+    return JSON.stringify([this.compiled.id, fixed, dynamic, w, used, core.baseHalfSpan, canvas.clientWidth, canvas.clientHeight, dpr]);
   }
 
   handleRender() {
@@ -93,10 +96,16 @@ export class CpuRefiner {
     if (key && key === this.overlayKey) {
       return;
     }
+    // Same view as the one already waiting for the idle timer: keep counting.
+    if (key && this.timer && key === this.armedKey) {
+      return;
+    }
     this.cancel();
     this.hideOverlay();
+    this.onStatus?.({ state: 'cancelled' });
     this.overlayKey = null;
     if (key) {
+      this.armedKey = key;
       this.armTimer();
     }
   }

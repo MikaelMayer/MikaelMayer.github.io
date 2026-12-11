@@ -213,7 +213,9 @@ export function compileFormulaForCpu(ast) {
     js,
     'return (z) => { f(z[0], z[1]); return [T[0], T[1]]; };',
   ].join('\n');
-  return { source, uniformCounts };
+  // Rotation uniforms the formula reads (others need not trigger a refresh).
+  const usedRotations = ['qA', 'qB', 'rA', 'rB'].filter((name) => new RegExp(`\\bu_${name}\\b`).test(js));
+  return { source, uniformCounts, usedRotations };
 }
 
 // Instantiates a compiled formula. `uniforms`: { fixed, dynamic, w: arrays of

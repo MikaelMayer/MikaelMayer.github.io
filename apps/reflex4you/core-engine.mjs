@@ -4290,6 +4290,34 @@ export class ReflexCore {
     schedule();
   }
 
+  // Whether the current formula reads the device rotation (QA/QB).
+  formulaUsesDeviceRotation() {
+    const ast = this.getFormulaAST();
+    if (!ast || typeof ast !== 'object') {
+      return false;
+    }
+    if (this._deviceRotationUseCache?.ast === ast) {
+      return this._deviceRotationUseCache.uses;
+    }
+    const seen = new Set();
+    const stack = [ast];
+    let uses = false;
+    while (stack.length && !uses) {
+      const node = stack.pop();
+      if (!node || typeof node !== 'object' || seen.has(node)) continue;
+      seen.add(node);
+      if (node.kind === 'DeviceRotation') {
+        uses = true;
+        break;
+      }
+      for (const value of Object.values(node)) {
+        if (value && typeof value === 'object') stack.push(value);
+      }
+    }
+    this._deviceRotationUseCache = { ast, uses };
+    return uses;
+  }
+
   getFormulaAST() {
     return this.formulaAST;
   }
@@ -5209,6 +5237,12 @@ export class ReflexCore {
       B: { x: qMapped.x, y: qMapped.y }, // x + i y
     };
 
+    // Sensors fire continuously: only redraw when the formula reads QA/QB
+    // (otherwise every event would restart the precision render and the
+    // idle-time CPU refinement).
+    if (!this.formulaUsesDeviceRotation()) {
+      return;
+    }
     // Throttle redraw to one per animation frame.
     if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
       this.render();
