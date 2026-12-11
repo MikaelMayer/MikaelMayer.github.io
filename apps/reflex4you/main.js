@@ -281,7 +281,7 @@ function setCompileOverlayVisible(visible, message = null) {
 // Show a cold-start loading indicator only if it hangs > 1s.
 setCompileOverlayPhase('Loading…', { resetStart: true });
 
-const APP_VERSION = 58;
+const APP_VERSION = 59;
 const CONTEXT_LOSS_RELOAD_KEY = `reflex4you:contextLossReloaded:v${APP_VERSION}`;
 const RESUME_RELOAD_KEY = `reflex4you:resumeReloaded:v${APP_VERSION}`;
 const LAST_HIDDEN_AT_KEY = `reflex4you:lastHiddenAtMs:v${APP_VERSION}`;
@@ -3311,9 +3311,20 @@ async function bootstrapReflexApplication() {
     if (new URLSearchParams(window.location.search).get('cpu-refine') !== '0') {
       try {
         cpuRefiner = new CpuRefiner(reflexCore, {
+          // The version pill shows the refinement: "CPU 42%", "CPU ✓ 1.3s",
+          // "CPU ✗" (error), and goes back to the version when cancelled.
           onStatus: (status) => {
+            let label = `v${APP_VERSION}`;
             if (status.state === 'done') {
               console.info(`[reflex4you] CPU refinement done in ${Math.round(status.ms)} ms`);
+              label = `CPU ✓ ${(status.ms / 1000).toFixed(1)}s`;
+            } else if (status.state === 'refining') {
+              label = `CPU ${Math.floor(100 * (status.progress || 0))}%`;
+            } else if (status.state === 'error') {
+              label = 'CPU ✗';
+            }
+            if (versionPill && versionPill.textContent !== label) {
+              versionPill.textContent = label;
             }
           },
         });
@@ -4621,7 +4632,7 @@ function triggerImageDownload(url, filename, shouldRevoke) {
 
 if ('serviceWorker' in navigator) {
   // Version the SW script URL so updates can't get stuck behind a cached SW script.
-  const SW_URL = './service-worker.js?sw=58.0';
+  const SW_URL = './service-worker.js?sw=59.0';
   window.addEventListener('load', () => {
     navigator.serviceWorker.register(SW_URL).then((registration) => {
       // Auto-activate updated workers so cache/version bumps take effect quickly.

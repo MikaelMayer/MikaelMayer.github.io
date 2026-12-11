@@ -15,6 +15,10 @@ const DEFAULT_IDLE_MS = 400;
 // Rows per strip are adapted so one strip takes about this long: small enough
 // for cancellation to be prompt, large enough to keep message overhead low.
 const STRIP_TARGET_MS = 60;
+// A job that gets no strip back for this long has lost its workers (mobile
+// browsers may freeze or kill workers while the page is in the background):
+// the workers are replaced and the job restarted.
+const STALL_MS = 4000;
 
 export class CpuRefiner {
   constructor(core, { idleMs = DEFAULT_IDLE_MS, maxWorkers = null, onStatus = null } = {}) {
@@ -33,6 +37,21 @@ export class CpuRefiner {
     // State key of the image on the overlay (finished or in progress).
     this.overlayKey = null;
     this.unsubscribe = core.addRenderListener(() => this.handleRender());
+    this.watchdog = null;
+    this.onVisibility = () => {
+      if (document.visibilityState === 'visible' && this.job) {
+        this.restartWithFreshWorkers('page visible again');
+      }
+    };
+    document.addEventListener?.('visibilitychange', this.onVisibility);
+  }
+
+  restartWithFreshWorkers(reason) {
+    console.warn(`[reflex4you] CPU refinement restarted (${reason})`);
+    this.cancel();
+    this.workers.forEach((worker) => worker.terminate());
+    this.workers = [];
+    this.start();
   }
 
   // Turns refinement on or off (e.g. off while recording an animation).
@@ -47,6 +66,7 @@ export class CpuRefiner {
   dispose() {
     this.cancel();
     this.unsubscribe?.();
+    document.removeEventListener?.('visibilitychange', this.onVisibility);
     this.workers.forEach((worker) => worker.terminate());
     this.workers = [];
     this.overlay?.remove();
@@ -90,9 +110,12 @@ export class CpuRefiner {
     this.overlayKey = null;
     clearTimeout(this.timer);
     this.timer = null;
+    clearInterval(this.watchdog);
+    this.watchdog = null;
     if (this.job) {
       this.job.cancelled = true;
       this.job = null;
+      this.onStatus?.({ state: 'cancelled' });
     }
   }
 
@@ -139,12 +162,26 @@ export class CpuRefiner {
       rowsDone: 0,
       rowsPerStrip: 2,
       startedAt: performance.now(),
+      lastProgressAt: performance.now(),
       cancelled: false,
       shown: false,
     };
     this.job = job;
-    this.onStatus?.({ state: 'refining' });
+    this.onStatus?.({ state: 'refining', progress: 0 });
     this.workers.forEach((worker) => this.dispatch(worker, job));
+    clearInterval(this.watchdog);
+    this.watchdog = setInterval(() => {
+      if (this.job !== job) {
+        return;
+      }
+      if (document.visibilityState === 'hidden') {
+        job.lastProgressAt = performance.now();
+        return;
+      }
+      if (performance.now() - job.lastProgressAt > STALL_MS) {
+        this.restartWithFreshWorkers('no progress');
+      }
+    }, 1000);
   }
 
   ensureWorkers() {
@@ -152,7 +189,9 @@ export class CpuRefiner {
       const worker = new Worker(new URL('./cpu-render-worker.mjs', import.meta.url), { type: 'module' });
       worker.onmessage = (event) => this.handleStrip(worker, event.data);
       worker.onerror = (event) => {
-        console.warn('[reflex4you] CPU refinement worker error:', event?.message || event);
+        const message = event?.message || String(event);
+        console.warn('[reflex4you] CPU refinement worker error:', message);
+        this.onStatus?.({ state: 'error', error: message });
       };
       this.workers.push(worker);
     }
@@ -190,6 +229,7 @@ export class CpuRefiner {
     if (message.error) {
       console.warn('[reflex4you] CPU refinement failed:', message.error);
       this.cancel();
+      this.onStatus?.({ state: 'error', error: message.error });
       this.hideOverlay();
       return;
     }
@@ -201,12 +241,16 @@ export class CpuRefiner {
       this.showOverlay();
     }
     job.rowsDone += rows;
+    job.lastProgressAt = performance.now();
+    this.onStatus?.({ state: 'refining', progress: job.rowsDone / height });
     // Adapt the strip height to the measured speed.
     const msPerRow = message.ms / Math.max(1, rows);
     job.rowsPerStrip = Math.max(1, Math.min(64, Math.round(STRIP_TARGET_MS / Math.max(0.05, msPerRow))));
     if (job.rowsDone >= height) {
       const ms = performance.now() - job.startedAt;
       this.job = null;
+      clearInterval(this.watchdog);
+      this.watchdog = null;
       this.onStatus?.({ state: 'done', ms });
       return;
     }
