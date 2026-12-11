@@ -28,6 +28,7 @@ import { pruneFingerUrlParams } from './finger-url-prune.mjs';
 import { setupMenuDropdown } from './menu-ui.mjs';
 import { lerp } from './anim-utils.mjs';
 import { formatSignificantDecimal, roundToSignificantDigits } from './precision-mode.mjs';
+import { CpuRefiner } from './cpu-refine.mjs';
 
 const canvas = document.getElementById('glcanvas');
 const formulaTextarea = document.getElementById('formula');
@@ -280,7 +281,7 @@ function setCompileOverlayVisible(visible, message = null) {
 // Show a cold-start loading indicator only if it hangs > 1s.
 setCompileOverlayPhase('Loading…', { resetStart: true });
 
-const APP_VERSION = 57;
+const APP_VERSION = 58;
 const CONTEXT_LOSS_RELOAD_KEY = `reflex4you:contextLossReloaded:v${APP_VERSION}`;
 const RESUME_RELOAD_KEY = `reflex4you:resumeReloaded:v${APP_VERSION}`;
 const LAST_HIDDEN_AT_KEY = `reflex4you:lastHiddenAtMs:v${APP_VERSION}`;
@@ -3304,8 +3305,25 @@ async function bootstrapReflexApplication() {
   }
 
   if (reflexCore) {
+    // Precision-mode formulas: once the view is still, recompute the image on
+    // the CPU in doubles (?cpu-refine=0 turns it off).
+    let cpuRefiner = null;
+    if (new URLSearchParams(window.location.search).get('cpu-refine') !== '0') {
+      try {
+        cpuRefiner = new CpuRefiner(reflexCore, {
+          onStatus: (status) => {
+            if (status.state === 'done') {
+              console.info(`[reflex4you] CPU refinement done in ${Math.round(status.ms)} ms`);
+            }
+          },
+        });
+      } catch (error) {
+        console.warn('[reflex4you] CPU refinement unavailable:', error);
+      }
+    }
     if (typeof window !== 'undefined') {
       window.__reflexCore = reflexCore;
+      window.__cpuRefiner = cpuRefiner;
     }
     // Subscribe only to the finger labels that are actually used.
     const initialActiveLabels = initialFingerState.mode === 'invalid'
@@ -4603,7 +4621,7 @@ function triggerImageDownload(url, filename, shouldRevoke) {
 
 if ('serviceWorker' in navigator) {
   // Version the SW script URL so updates can't get stuck behind a cached SW script.
-  const SW_URL = './service-worker.js?sw=57.0';
+  const SW_URL = './service-worker.js?sw=58.0';
   window.addEventListener('load', () => {
     navigator.serviceWorker.register(SW_URL).then((registration) => {
       // Auto-activate updated workers so cache/version bumps take effect quickly.

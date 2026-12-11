@@ -7,7 +7,7 @@
 // PR previews under `/pr-preview/...`). If we use a single global cache name, different
 // deployments can overwrite each other and serve stale/mismatched assets.
 // Include the service worker registration scope in cache keys to isolate deployments.
-const CACHE_MINOR = '57.0';
+const CACHE_MINOR = '58.0';
 const SCOPE =
   typeof self !== 'undefined' && self.registration && typeof self.registration.scope === 'string'
     ? self.registration.scope
@@ -41,6 +41,10 @@ const PRECACHE_URLS = [
   './constant-eval.mjs',
   './precision-mode.mjs',
   './precision-eft-select.mjs',
+  './cpu-complex.mjs',
+  './cpu-formula.mjs',
+  './cpu-refine.mjs',
+  './cpu-render-worker.mjs',
   './ast-utils.mjs',
   './arithmetic-parser.mjs',
   './parser-combinators.mjs',

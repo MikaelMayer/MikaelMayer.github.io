@@ -3794,6 +3794,18 @@ export function compileFormulaForGpu(ast, options = {}) {
   return { fragmentSource, uniformCounts, gpuAst, precisionMode };
 }
 
+// The formula's functions as normal-precision GLSL (vec2 values, c_* library,
+// repeat as loops), for the CPU renderer which translates them to JavaScript
+// (cpu-formula.mjs). `f(z)` is the entry point.
+export function compileFormulaGlslFunctionsForCpu(ast) {
+  const gpuAst = prepareAstForGpu(ast);
+  const loopLowered = materializeRepeatLoops(gpuAst, { asLoops: true });
+  const preparedAst = materializeComposeMultiples(loopLowered);
+  const uniformCounts = analyzeFingerUniformCounts(gpuAst);
+  const funcs = compileFormulaFunctionsSSA(preparedAst, { precisionMode: false });
+  return { funcs, uniformCounts };
+}
+
 // =========================
 // Renderer core
 // =========================
@@ -3821,6 +3833,8 @@ export class ReflexCore {
     this.asyncPrecisionCompile = Boolean(asyncPrecisionCompile);
     this.precisionEftOverride = EFT_MODES.includes(precisionEft) ? precisionEft : null;
     this.eftSelection = null;
+    // Called at the start of every render() (CPU refinement restarts its idle timer).
+    this._renderListeners = new Set();
     this._pendingProgram = null;
     // Optional callback: ({ state: 'compiling' | 'ready' | 'error', error? }).
     this.onProgramStatus = null;
@@ -4819,7 +4833,48 @@ export class ReflexCore {
     if (this.uRB_Loc) this.gl.uniform2f(this.uRB_Loc, rB.x, rB.y);
   }
 
+  // Registers fn() to be called whenever a frame is (re)rendered. Returns an
+  // unsubscribe function.
+  addRenderListener(fn) {
+    this._renderListeners.add(fn);
+    return () => this._renderListeners.delete(fn);
+  }
+
+  // The values the GPU uses for the current frame, in double precision, for
+  // the CPU renderer: { view, width, height, uniforms } with uniforms laid
+  // out like the shader's (see cpu-formula.mjs).
+  cpuRenderSnapshot(uniformCounts) {
+    const pair = (label) => {
+      const value = this.fingerValues.get(label) || this.defaultFingerValue(label);
+      return [value.x, value.y];
+    };
+    const list = (prefix, count) => Array.from({ length: Math.max(1, count) }, (_, i) => pair(`${prefix}${i + 1}`));
+    const w = Array.from({ length: 2 }, (_, i) => pair(this._wSlotLabels?.[i] || `W${i + 1}`));
+    const su2 = (value, fallback) => [value?.x ?? fallback[0], value?.y ?? fallback[1]];
+    return {
+      width: this.canvas.width,
+      height: this.canvas.height,
+      view: { xMin: this.viewXMin, xMax: this.viewXMax, yMin: this.viewYMin, yMax: this.viewYMax },
+      uniforms: {
+        fixed: list('F', uniformCounts?.fixedCount ?? 1),
+        dynamic: list('D', uniformCounts?.dynamicCount ?? 1),
+        w,
+        qA: su2(this._deviceSU2?.A, [1, 0]),
+        qB: su2(this._deviceSU2?.B, [0, 0]),
+        rA: su2(this._trackballSU2?.A, [1, 0]),
+        rB: su2(this._trackballSU2?.B, [0, 0]),
+      },
+    };
+  }
+
   render() {
+    for (const listener of this._renderListeners) {
+      try {
+        listener();
+      } catch (error) {
+        console.error(error);
+      }
+    }
     if (!this.program) return;
     if (
       this._contextLost ||
