@@ -7,7 +7,7 @@
 // PR previews under `/pr-preview/...`). If we use a single global cache name, different
 // deployments can overwrite each other and serve stale/mismatched assets.
 // Include the service worker registration scope in cache keys to isolate deployments.
-const CACHE_MINOR = '54.0';
+const CACHE_MINOR = '55.0';
 const SCOPE =
   typeof self !== 'undefined' && self.registration && typeof self.registration.scope === 'string'
     ? self.registration.scope
@@ -160,7 +160,11 @@ async function networkFirst(request, { fallbackUrl, timeoutMs = 3500 } = {}) {
         }, timeoutMs)
       : null;
   try {
-    const response = controller ? await fetch(request, { signal: controller.signal }) : await fetch(request);
+    // cache: 'no-cache' revalidates with the server instead of trusting the
+    // browser's HTTP cache (GitHub Pages sends max-age=600), so a new version's
+    // modules are not mixed with stale ones for ten minutes after a deploy.
+    const init = { cache: 'no-cache', ...(controller ? { signal: controller.signal } : {}) };
+    const response = await fetch(request, init);
     if (response && response.ok) {
       const cache = await caches.open(RUNTIME_CACHE_NAME);
       cache.put(request, response.clone()).catch(() => {});

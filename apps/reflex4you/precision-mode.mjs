@@ -318,7 +318,22 @@ export const HYBRID_EFT_GLSL = (() => {
   ].join('\n');
 })();
 
-export const EFT_MODES = ['float', 'hybrid', 'integer'];
+// ORDERED_EFT_GLSL: like HYBRID_EFT_GLSL but twoSum puts the larger operand
+// first and uses the float quickTwoSum (Dekker's Fast2Sum, exact when
+// |a| >= |b|). Much smaller than the integer twoSum, which every df_add
+// inlines twice; on ARM Mali the hybrid library is still too large for big
+// formulas while the float quickTwoSum is exact there.
+// (df_twoSum goes last because it calls df_quickTwoSum.)
+export const ORDERED_EFT_GLSL = `${HYBRID_EFT_GLSL.replace(glslFunction(HYBRID_EFT_GLSL, 'df_twoSum'), '').trimEnd()}
+vec2 df_twoSum(float a, float b) {
+  bool swap = abs(a) < abs(b);
+  return df_quickTwoSum(swap ? b : a, swap ? a : b);
+}
+`;
+
+export const EFT_MODES = ['float', 'ordered', 'hybrid', 'integer'];
+
+const EFT_LIBRARIES = { ordered: () => ORDERED_EFT_GLSL, hybrid: () => HYBRID_EFT_GLSL, integer: () => INTEGER_EFT_GLSL };
 
 const EFT_REGION = /\/\*DF_EFT_BEGIN\*\/[\s\S]*?\/\*DF_EFT_END\*\//;
 
@@ -328,17 +343,14 @@ export function hasEftRegion(source) {
 }
 
 // Returns the fragment source using the given EFT implementation
-// ('float' keeps it unchanged, 'integer' swaps in INTEGER_EFT_GLSL).
+// ('float' keeps it unchanged; 'ordered', 'hybrid', 'integer' swap in the
+// corresponding library).
 export function applyEftMode(source, mode) {
-  if ((mode !== 'integer' && mode !== 'hybrid') || !hasEftRegion(source)) {
+  const library = Object.hasOwn(EFT_LIBRARIES, mode) ? EFT_LIBRARIES[mode]() : null;
+  if (!library || !hasEftRegion(source)) {
     return source;
   }
-  if (mode === 'hybrid') {
-    return source.replace(EFT_REGION, () => `/*DF_EFT_BEGIN*/
-${HYBRID_EFT_GLSL}/*DF_EFT_END*/`);
-  }
-  return source.replace(EFT_REGION, () => `/*DF_EFT_BEGIN*/
-${INTEGER_EFT_GLSL}/*DF_EFT_END*/`);
+  return source.replace(EFT_REGION, () => `/*DF_EFT_BEGIN*/\n${library}/*DF_EFT_END*/`);
 }
 
 export function buildDoubleFloatGlslLibrary() {

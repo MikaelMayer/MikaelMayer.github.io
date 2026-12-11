@@ -3,14 +3,15 @@
 //
 // A small self-test runs the fast float version on random inputs on this GPU
 // and compares with exact JavaScript results. If every result is exact, the
-// float version is used; otherwise the hybrid version (integer twoSum only) if
+// float version is used; otherwise the ordered version (larger operand first,
+// float Fast2Sum), then the hybrid version (integer twoSum) if
 // that is exact, else the full integer version, which is always exact but makes
 // the largest shaders. The decision is cached in localStorage per GPU renderer.
 
 import { applyEftMode, buildDoubleFloatGlslLibrary, splitDouble } from './precision-mode.mjs';
 
-const CACHE_PREFIX = 'reflex4you.precisionEft.v3:';
-const MODES = ['float', 'hybrid', 'integer'];
+const CACHE_PREFIX = 'reflex4you.precisionEft.v4:';
+const MODES = ['float', 'ordered', 'hybrid', 'integer'];
 const N = 64;
 
 const VERTEX = `#version 300 es
@@ -201,7 +202,7 @@ function writeCache(key, mode) {
   }
 }
 
-// 'float', 'hybrid' or 'integer' for this GPU. `override` (one of those)
+// 'float', 'ordered', 'hybrid' or 'integer' for this GPU. `override` (one of those)
 // skips the test. Returns { mode, source: 'override' | 'cache' | 'test' |
 // 'test-error', failures? } where failures are those of the rejected modes.
 export function selectEftMode(gl, { override = null, useCache = true } = {}) {
@@ -217,7 +218,7 @@ export function selectEftMode(gl, { override = null, useCache = true } = {}) {
   }
   const failures = [];
   try {
-    for (const mode of ['float', 'hybrid']) {
+    for (const mode of ['float', 'ordered', 'hybrid']) {
       const result = testEft(gl, mode);
       if (result.ok) {
         writeCache(key, mode);
