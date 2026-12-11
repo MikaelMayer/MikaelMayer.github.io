@@ -4,10 +4,13 @@ import { cloneAst, childEntries, visitAst } from './ast-utils.mjs';
 import { evaluateConstantNode } from './constant-eval.mjs';
 import {
   buildDoubleFloatGlslLibrary,
+  applyEftMode,
+  hasEftRegion,
   formatDcLiteral,
   roundToSignificantDigits,
   splitDouble,
 } from './precision-mode.mjs';
+import { selectEftMode } from './precision-eft-select.mjs';
 
 // =========================
 // AST constructors
@@ -3809,10 +3812,13 @@ export class ReflexCore {
       // in (see onProgramStatus). Off by default: offscreen users (export,
       // thumbnails) want the final program synchronously.
       asyncPrecisionCompile = false,
+      precisionEft = null,
     } = options || {};
 
     this.canvas = canvas;
     this.asyncPrecisionCompile = Boolean(asyncPrecisionCompile);
+    this.precisionEftOverride = precisionEft === 'float' || precisionEft === 'integer' ? precisionEft : null;
+    this.eftSelection = null;
     this._pendingProgram = null;
     // Optional callback: ({ state: 'compiling' | 'ready' | 'error', error? }).
     this.onProgramStatus = null;
@@ -4204,7 +4210,7 @@ export class ReflexCore {
       return shader;
     };
     const vs = makeShader(gl.VERTEX_SHADER, vertexSource);
-    const fs = makeShader(gl.FRAGMENT_SHADER, precise.fragmentSource);
+    const fs = makeShader(gl.FRAGMENT_SHADER, this.fragmentSourceForGpu(precise.fragmentSource));
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -4511,7 +4517,25 @@ export class ReflexCore {
     return this.onFingerChange('F2', listener);
   }
 
+  // Precision-mode sources contain a swappable error-free-transformation block;
+  // the implementation is chosen once per GPU (see precision-eft-select.mjs).
+  fragmentSourceForGpu(source) {
+    if (!hasEftRegion(source)) {
+      return source;
+    }
+    if (!this.eftSelection) {
+      this.eftSelection = selectEftMode(this.gl, { override: this.precisionEftOverride });
+      if (typeof console !== 'undefined') {
+        console.info('[reflex4you] precision mode arithmetic:', this.eftSelection.mode, this.eftSelection);
+      }
+    }
+    return applyEftMode(source, this.eftSelection.mode);
+  }
+
   createShader(type, source) {
+    if (type === this.gl.FRAGMENT_SHADER) {
+      source = this.fragmentSourceForGpu(source);
+    }
     const shader = this.gl.createShader(type);
     this.gl.shaderSource(shader, source);
     this.gl.compileShader(shader);

@@ -11,17 +11,18 @@ import { splitDouble } from './precision-mode.mjs';
 
 const fr = Math.fround;
 
-export const opCounter = { add: 0, mul: 0, div: 0, fn: 0 };
+export const opCounter = { add: 0, mul: 0, div: 0, fn: 0, int: 0 };
 
 export function resetOpCounter() {
   opCounter.add = 0;
   opCounter.mul = 0;
   opCounter.div = 0;
   opCounter.fn = 0;
+  opCounter.int = 0;
 }
 
 export function totalOps() {
-  return opCounter.add + opCounter.mul + opCounter.div + opCounter.fn;
+  return opCounter.add + opCounter.mul + opCounter.div + opCounter.fn + opCounter.int;
 }
 
 // Relative error injected into the float built-ins (log, atan, inversesqrt...)
@@ -62,33 +63,85 @@ const DF_HUGE = 3.0e38;
 export const toNumber = (a) => a[0] + a[1];
 
 // --- error-free transformations ---
-function quickTwoSum(a, b) {
-  const s = M(A(a, b), ONE);
-  const e = S(b, M(S(s, a), ONE));
-  return [s, e];
+// Integer arithmetic on float bit patterns, as in the GLSL library. Each
+// integer operation is counted in opCounter.int. `eftHooks.sum` / `.prod` let
+// tests replace the float main result (to mimic a compiler that rounds or
+// fuses it differently); the error term must stay exact anyway.
+const f32buf = new Float32Array(1);
+const u32buf = new Uint32Array(f32buf.buffer);
+const bitsOf = (x) => { f32buf[0] = x; return u32buf[0]; };
+const fromBits = (u) => { u32buf[0] = u >>> 0; return f32buf[0]; };
+const I = (n = 1) => { opCounter.int += n; };
+
+export const eftHooks = { sum: null, prod: null };
+
+function pow2i(n) {
+  I(8);
+  const h = Math.trunc(n / 2);
+  const k = n - h;
+  const fh = h < -126 ? 0 : 2 ** Math.min(h, 127);
+  const fk = k < -126 ? 0 : 2 ** Math.min(k, 127);
+  return M(fh, fk);
 }
 
-function twoSum(a0, b0) {
-  const a = M(a0, ONE);
-  const b = M(b0, ONE);
-  const s = M(A(a, b), ONE);
-  const v = M(S(s, a), ONE);
-  const e = A(S(a, M(S(s, v), ONE)), S(b, v));
-  return [s, e];
+function mant(bits) {
+  I(3);
+  const m = (bits & 0x7fffff) | 0x800000;
+  return bits >>> 31 ? -m : m;
 }
 
-function split(a) {
-  const t = M(M(a, 4097), ONE);
-  const hi = S(t, M(S(t, a), ONE));
-  return [hi, S(a, hi)];
+const shl = (m, n) => (n >= 32 ? 0 : m << n);
+
+export function twoSum(a, b) {
+  // Same formulas as the branch-free GLSL df_twoSum.
+  const s = eftHooks.sum ? eftHooks.sum(a, b) : A(a, b);
+  const ua = bitsOf(a);
+  const ub = bitsOf(b);
+  const us = bitsOf(s);
+  const swap = (ua & 0x7fffffff) >>> 0 < (ub & 0x7fffffff) >>> 0;
+  const ux = swap ? ub : ua;
+  const uy = swap ? ua : ub;
+  const ex = (ux >>> 23) & 0xff;
+  const ey = (uy >>> 23) & 0xff;
+  const es = (us >>> 23) & 0xff;
+  const mx = mant(ux);
+  const ms = es === 0 ? 0 : mant(us);
+  const y = fromBits(uy);
+  const tiny = ex - ey > 25;
+  const base = tiny ? (es === 0 ? ex : Math.min(ex, es)) : es === 0 ? ey : Math.min(ey, es);
+  let d = shl(mx, ex - base) - shl(ms, es - base);
+  if (!tiny) d += shl(mant(uy), ey - base);
+  d |= 0;
+  I(34);
+  opCounter.fn += 1; // int -> float
+  const e = A(M(fr(d), pow2i(base - 150)), tiny ? y : 0);
+  const special = ey === 0 || ex === 255 || es === 255;
+  return [s, special ? 0 : e];
 }
+
+const quickTwoSum = twoSum;
 
 export function twoProd(a, b) {
-  const p = M(M(a, b), ONE);
-  const sa = split(a);
-  const sb = split(b);
-  const err = A(A(A(S(M(sa[0], sb[0]), p), M(sa[0], sb[1])), M(sa[1], sb[0])), M(sa[1], sb[1]));
-  return [p, err];
+  const p = eftHooks.prod ? eftHooks.prod(a, b) : M(a, b);
+  const ua = bitsOf(a);
+  const ub = bitsOf(b);
+  const up = bitsOf(p);
+  I(10);
+  const ea = (ua >>> 23) & 0xff;
+  const eb = (ub >>> 23) & 0xff;
+  const ep = (up >>> 23) & 0xff;
+  const k = ep + 150 - ea - eb;
+  I(6);
+  if (ea === 0 || eb === 0 || ep === 0 || ep === 255 || k < 0 || k > 31) return [p, 0];
+  I(9);
+  const ma = (ua & 0x7fffff) | 0x800000;
+  const mb = (ub & 0x7fffff) | 0x800000;
+  const mp = (up & 0x7fffff) | 0x800000;
+  const d = (Math.imul(ma, mb) - (mp << k)) | 0;
+  opCounter.fn += 1; // int -> float
+  const e = M(fr(d), pow2i(ea + eb - 300));
+  I(3);
+  return [p, (ua ^ ub) >>> 31 ? -e : e];
 }
 
 const neg = (a) => [-a[0], -a[1]];

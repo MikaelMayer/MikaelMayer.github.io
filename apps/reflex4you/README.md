@@ -428,11 +428,19 @@ URLs and the API (instead of 4 decimals), so deep views can be shared.
   enough digits (use `pi` rather than `3.14159`).
 - **Limits:** `gamma` and `fact` stay in single precision; magnitudes below
   ~1e-30 lose their extra digits; the exponent range is that of floats (~1e38).
-- **Device check:** some GPU compilers fuse or reorder float operations and
-  silently drop the extra digits (deep views then look blocky even with
-  `#precision-mode`). Open [`precision-check.html`](./precision-check.html) on
-  the device: it runs each double-float building block on its GPU and reports
-  the errors. It is a standalone page; the app itself does not load it.
+- **Per-GPU arithmetic:** some GPU compilers fuse or reorder float operations
+  and silently drop the extra digits (measured on ARM Mali; deep views then
+  look blocky). Before the first precision compile, the app runs a sub-second
+  self-test of the fast float-only arithmetic on the GPU. If it is not exact,
+  precision mode switches to computing the rounding errors with integer
+  arithmetic, which compilers cannot alter (slower to compile: minutes for big
+  formulas on Direct3D, which is why it is not the default). The choice is
+  cached per GPU; `?precision-eft=float` or `?precision-eft=integer` in the URL
+  forces one.
+- **Device check:** open [`precision-check.html`](./precision-check.html) on a
+  device to see the self-test's choice and the errors of every building block
+  and a few formulas in both modes. It is a standalone page; the app itself
+  does not load it.
 
 ## Formula optimization principles (GPU-friendly)
 

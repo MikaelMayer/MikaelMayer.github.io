@@ -9,15 +9,16 @@
 //   real    df: vec2(hi, lo)                      value = hi + lo, |lo| <= ulp(hi)/2
 //   complex dc: vec4(re.hi, re.lo, im.hi, im.lo)
 //
-// The algorithms are the classic error-free transformations (Dekker, Knuth)
-// as used by the QD and DSFUN libraries. They only work if the shader compiler
-// evaluates the float operations exactly as written. Some compilers treat
-// floats like real numbers and "simplify" an error term such as
-// (a - (s - v)) + (b - v) to 0.0, or fuse a*b - p into one fused multiply-add.
-// Either silently drops the low word. WebGL2's GLSL has no `precise`
-// qualifier, so the low-level helpers multiply key intermediate values by the
-// uniform `u_one` (always 1.0): the compiler cannot know its value, so it can
-// neither cancel nor fuse across it.
+// The arithmetic follows the QD and DSFUN libraries, built on two error-free
+// transformations: twoSum (a + b = s + e exactly) and twoProd (a * b = p + e
+// exactly). The classic float-only versions (Knuth, Dekker) only work if the
+// shader compiler evaluates float operations exactly as written, and real
+// compilers do not: they reassociate, fuse multiply-adds and simplify error
+// terms to 0.0 depending on the surrounding code, so no source-level guard is
+// reliable. Here the error term is computed with integer arithmetic on the
+// float bit patterns instead (see df_twoSum / df_twoProd), which compilers
+// cannot change. The uniform `u_one` (always 1.0) is still used to keep loop
+// bounds opaque so compilers do not unroll the series loops.
 //
 // gamma() and fact() are not implemented in double-float: in precision mode
 // they are evaluated in single precision and widened.
@@ -136,34 +137,22 @@ function inverseFactorials() {
   return out;
 }
 
-export function buildDoubleFloatGlslLibrary() {
-  const invFact = inverseFactorials().map((v) => formatDfLiteral(v)).join(',\n  ');
-  return `
-// ===== Precision mode: double-float library (see precision-mode.mjs) =====
-uniform float u_one; // always 1.0; blocks compiler simplification (see header comment)
-
-const vec2 DF_PI = ${formatDfLiteral(Math.PI)};
-const vec2 DF_TAU = ${formatDfLiteral(2 * Math.PI)};
-const vec2 DF_PI_2 = ${formatDfLiteral(Math.PI / 2)};
-const float DF_PI_2_TAIL = ${glslFloat(tailWord(Math.PI / 2))};
-const vec2 DF_LN2 = ${formatDfLiteral(Math.LN2)};
-const float DF_LN2_TAIL = ${glslFloat(tailWord(Math.LN2))};
-const vec2 DF_INV_FACT[${INV_FACT_COUNT}] = vec2[${INV_FACT_COUNT}](
-  ${invFact}
-);
-const float DF_HUGE = 3.0e38;
-const vec4 DC_ERROR = vec4(1.0e10, 0.0, 1.0e10, 0.0);
-
-// --- error-free transformations ---
-// Loop bounds go through u_one so the shader compiler cannot unroll the series
-// loops. Direct3D (ANGLE on Windows) inlines every call and unrolls constant
-// loops; with unrolled series a formula with a few sin/exp calls inside a
-// repeat grows so large that compiling it takes minutes.
-int df_n(int n) {
-  return int(float(n) * u_one + 0.5);
-}
-
-vec2 df_quickTwoSum(float a, float b) {
+// --- error-free transformations: two interchangeable implementations ---
+//
+// FLOAT_EFT_GLSL: the classic float-only algorithms (Knuth twoSum, Dekker
+// twoProd). Fast to compile and run, but only correct if the shader compiler
+// evaluates the float operations exactly as written; `u_one` (always 1.0)
+// hides values to discourage simplification. Correct on many GPUs, but not
+// e.g. on ARM Mali, where the error terms come out wrong.
+//
+// INTEGER_EFT_GLSL: the error term is computed with integer arithmetic on the
+// float bit patterns, which compilers cannot change. Correct everywhere, but
+// larger: Direct3D (Windows) takes minutes to compile big formulas with it.
+//
+// The library is emitted with the float version between the DF_EFT markers;
+// ReflexCore swaps in the integer version (applyEftMode) when a one-time GPU
+// self-test (precision-eft-select.mjs) finds the float version inexact.
+export const FLOAT_EFT_GLSL = `vec2 df_quickTwoSum(float a, float b) {
   // Requires |a| >= |b|.
   float s = (a + b) * u_one;
   float e = b - (s - a) * u_one;
@@ -196,6 +185,140 @@ vec2 df_twoProd(float a, float b) {
   float err = ((sa.x * sb.x - p) + sa.x * sb.y + sa.y * sb.x) + sa.y * sb.y;
   return vec2(p, err);
 }
+`;
+
+export const INTEGER_EFT_GLSL = `// The rounding error of one float addition or multiplication is computed with
+// integer arithmetic on the bit patterns. Only the main result (a + b or a * b)
+// is a float operation. GPU compilers reorder, fuse and "simplify" float
+// expressions in ways that change their value, depending on the surrounding
+// code (measured on Intel/Direct3D and ARM Mali); they cannot do that to
+// integer arithmetic, which is exact. Even if the main result comes out
+// slightly different (for example fused into a multiply-add), the error term is
+// measured against the value actually obtained, so hi + lo stays exact.
+// Denormals count as zero (most GPUs flush them).
+
+// 2^n for any n: two factors so that n down to -252 and up to 254 work.
+float df_pow2i(int n) {
+  int h = n / 2;
+  int k = n - h;
+  float fh = h < -126 ? 0.0 : intBitsToFloat((min(h, 127) + 127) << 23);
+  float fk = k < -126 ? 0.0 : intBitsToFloat((min(k, 127) + 127) << 23);
+  return fh * fk;
+}
+
+// Signed 24-bit mantissa (implicit bit included) of a normal float.
+int df_mant(uint bits) {
+  int m = int((bits & 0x7FFFFFu) | 0x800000u);
+  return (bits >> 31) != 0u ? -m : m;
+}
+
+// m * 2^n modulo 2^32 (0 when n >= 32, where GLSL shifts are undefined).
+uint df_shl(int m, int n) {
+  return n >= 32 ? 0u : uint(m) << uint(min(n, 31));
+}
+
+// Both functions below are branch-free (selects only): Direct3D compiles
+// early returns in inlined code much more slowly.
+vec2 df_twoSum(float a, float b) {
+  float s = a + b;
+  uint ua = floatBitsToUint(a);
+  uint ub = floatBitsToUint(b);
+  uint us = floatBitsToUint(s);
+  bool swap = (ua & 0x7FFFFFFFu) < (ub & 0x7FFFFFFFu);
+  uint ux = swap ? ub : ua; // |x| >= |y|
+  uint uy = swap ? ua : ub;
+  int ex = int((ux >> 23) & 0xFFu);
+  int ey = int((uy >> 23) & 0xFFu);
+  int es = int((us >> 23) & 0xFFu);
+  int mx = df_mant(ux);
+  int ms = es == 0 ? 0 : df_mant(us);
+  float y = uintBitsToFloat(uy);
+  // Usual case: x + y - s in units of 2^(base - 150). Intermediate terms may
+  // wrap, but the true value is small (s is within an ulp or so of x + y,
+  // even if the compiler fused or reordered the addition), so wrapping 32-bit
+  // arithmetic gives it exactly. Cancellation is handled the same way.
+  // Tiny y (more than 25 binades below x): s should be x, and the error is
+  // (x - s) + y with x - s computed exactly (0 when s == x).
+  bool tiny = ex - ey > 25;
+  int base = tiny ? (es == 0 ? ex : min(ex, es)) : (es == 0 ? ey : min(ey, es));
+  uint d = df_shl(mx, ex - base) - df_shl(ms, es - base);
+  d += tiny ? 0u : df_shl(df_mant(uy), ey - base);
+  float e = float(int(d)) * df_pow2i(base - 150) + (tiny ? y : 0.0);
+  bool special = ey == 0 || ex == 255 || es == 255;
+  return vec2(s, special ? 0.0 : e);
+}
+
+vec2 df_quickTwoSum(float a, float b) {
+  return df_twoSum(a, b);
+}
+
+vec2 df_twoProd(float a, float b) {
+  float p = a * b;
+  uint ua = floatBitsToUint(a);
+  uint ub = floatBitsToUint(b);
+  uint up = floatBitsToUint(p);
+  int ea = int((ua >> 23) & 0xFFu);
+  int eb = int((ub >> 23) & 0xFFu);
+  int ep = int((up >> 23) & 0xFFu);
+  int k = ep + 150 - ea - eb;
+  // |a*b| - |p| in units of 2^(ea + eb - 300), exact modulo 2^32 and small.
+  uint ma = (ua & 0x7FFFFFu) | 0x800000u;
+  uint mb = (ub & 0x7FFFFFu) | 0x800000u;
+  uint mp = (up & 0x7FFFFFu) | 0x800000u;
+  uint d = ma * mb - (mp << uint(clamp(k, 0, 31)));
+  float e = float(int(d)) * df_pow2i(ea + eb - 300);
+  e = ((ua ^ ub) >> 31) != 0u ? -e : e;
+  bool special = ea == 0 || eb == 0 || ep == 0 || ep == 255 || k < 0 || k > 31;
+  return vec2(p, special ? 0.0 : e);
+}
+`;
+
+const EFT_REGION = /\/\*DF_EFT_BEGIN\*\/[\s\S]*?\/\*DF_EFT_END\*\//;
+
+// True if the fragment source contains the swappable EFT region.
+export function hasEftRegion(source) {
+  return EFT_REGION.test(String(source ?? ''));
+}
+
+// Returns the fragment source using the given EFT implementation
+// ('float' keeps it unchanged, 'integer' swaps in INTEGER_EFT_GLSL).
+export function applyEftMode(source, mode) {
+  if (mode !== 'integer' || !hasEftRegion(source)) {
+    return source;
+  }
+  return source.replace(EFT_REGION, () => `/*DF_EFT_BEGIN*/
+${INTEGER_EFT_GLSL}/*DF_EFT_END*/`);
+}
+
+export function buildDoubleFloatGlslLibrary() {
+  const invFact = inverseFactorials().map((v) => formatDfLiteral(v)).join(',\n  ');
+  return `
+// ===== Precision mode: double-float library (see precision-mode.mjs) =====
+uniform float u_one; // always 1.0; blocks compiler simplification (see header comment)
+
+const vec2 DF_PI = ${formatDfLiteral(Math.PI)};
+const vec2 DF_TAU = ${formatDfLiteral(2 * Math.PI)};
+const vec2 DF_PI_2 = ${formatDfLiteral(Math.PI / 2)};
+const float DF_PI_2_TAIL = ${glslFloat(tailWord(Math.PI / 2))};
+const vec2 DF_LN2 = ${formatDfLiteral(Math.LN2)};
+const float DF_LN2_TAIL = ${glslFloat(tailWord(Math.LN2))};
+const vec2 DF_INV_FACT[${INV_FACT_COUNT}] = vec2[${INV_FACT_COUNT}](
+  ${invFact}
+);
+const float DF_HUGE = 3.0e38;
+const vec4 DC_ERROR = vec4(1.0e10, 0.0, 1.0e10, 0.0);
+
+// --- error-free transformations ---
+// Loop bounds go through u_one so the shader compiler cannot unroll the series
+// loops. Direct3D (ANGLE on Windows) inlines every call and unrolls constant
+// loops; with unrolled series a formula with a few sin/exp calls inside a
+// repeat grows so large that compiling it takes minutes.
+int df_n(int n) {
+  return int(float(n) * u_one + 0.5);
+}
+
+/*DF_EFT_BEGIN*/
+${FLOAT_EFT_GLSL}/*DF_EFT_END*/
 
 // --- arithmetic ---
 vec2 df_add(vec2 a, vec2 b) {

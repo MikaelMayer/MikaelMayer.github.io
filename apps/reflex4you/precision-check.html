@@ -38,7 +38,7 @@
   <p><button id="copy" type="button" disabled>Copy report</button> <span id="copied"></span></p>
   <pre id="report"></pre>
   <script type="module">
-    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=5';
+    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=7';
 
     const fmt = (v) => (v == null ? '' : v === 0 ? '0' : v.toExponential(1));
     const cell = (text, cls) => {
@@ -47,9 +47,11 @@
       if (cls) td.className = cls;
       return td;
     };
+    let primaryVariant = null;
     function addRow(row) {
-      document.getElementById('device').textContent = `Running… guard variant "${row.variant}" (shaders compile one by one; this can take a few minutes)`;
-      if (row.variant !== 'current') return; // variants are summarised in the report
+      document.getElementById('device').textContent = `Running… arithmetic "${row.variant}" (shaders compile one by one; this can take a few minutes)`;
+      primaryVariant ??= row.variant;
+      if (row.variant !== primaryVariant) return; // the other mode is summarised in the report
       const tr = document.createElement('tr');
       tr.append(cell(row.name + (row.note ? ` — ${row.note}` : '')), cell(row.status, row.status));
       tr.append(cell(fmt(row.error), 'num'));
@@ -66,8 +68,9 @@
       } else {
         const d = result.device;
         document.getElementById('device').textContent =
-          `GPU: ${d.renderer}\nVendor: ${d.vendor}\nhighp: ${d.highp}\nParallel compile: ${d.parallelCompile ? 'yes' : 'no'}\n${d.userAgent}`;
-        const failed = result.rows.filter((r) => r.status === 'fail' && r.variant === 'current').length;
+          `GPU: ${d.renderer}\nVendor: ${d.vendor}\nhighp: ${d.highp}\nParallel compile: ${d.parallelCompile ? 'yes' : 'no'}
+Precision arithmetic chosen by self-test: ${d.eftMode}\n${d.userAgent}`;
+        const failed = result.rows.filter((r) => r.status === 'fail' && r.variant === primaryVariant).length;
         const summary = document.getElementById('summary');
         summary.textContent = failed ? `${failed} test(s) failed (see the variants in the report below)` : 'All tests passed';
         summary.className = failed ? 'fail' : 'pass';

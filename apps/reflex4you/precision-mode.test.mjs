@@ -229,5 +229,92 @@ test('precision mode costs a bounded multiple of float operations for the Collat
   t.diagnostic(`float32 iteration: ${JSON.stringify(single)}`);
   t.diagnostic(`double-float iteration: ${JSON.stringify(precise)}`);
   t.diagnostic(`ratio: ${ratio.toFixed(1)}x`);
-  assert.ok(ratio > 5 && ratio < 200, `unexpected ratio ${ratio}`);
+  assert.ok(ratio > 5 && ratio < 600, `unexpected ratio ${ratio}`);
+});
+
+// ---------- integer error-free transformations ----------
+
+// Exact value of a float as BigInt numerator over 2^200.
+function exactScaled(x) {
+  if (x === 0) return 0n;
+  const buf = new Float32Array([x]);
+  const bits = new Uint32Array(buf.buffer)[0];
+  const e = (bits >>> 23) & 0xff;
+  if (e === 0) return 0n;
+  const m = BigInt((bits & 0x7fffff) | 0x800000);
+  const value = m << BigInt(e - 150 + 200);
+  return bits >>> 31 ? -value : value;
+}
+
+function randomFloat(random, lo, hi) {
+  const mag = Math.exp(Math.log(lo) + random() * (Math.log(hi) - Math.log(lo)));
+  return Math.fround((random() < 0.5 ? -1 : 1) * mag);
+}
+
+function seeded(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function eftInputs(count) {
+  const random = seeded(7);
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const a = randomFloat(random, 1e-20, 1e20);
+    const kind = i % 5;
+    let b;
+    if (kind === 0) b = randomFloat(random, 1e-20, 1e20);
+    else if (kind === 1) b = Math.fround(a * randomFloat(random, 1e-12, 1e-6)); // much smaller
+    else if (kind === 2) b = Math.fround(-a * (1 + randomFloat(random, 1e-7, 1e-3))); // cancellation
+    else if (kind === 3) b = Math.fround(a * randomFloat(random, 0.5, 2)); // similar size
+    else b = Math.fround(2 ** Math.round(Math.log2(Math.abs(a))) * (random() < 0.5 ? -1 : 1)); // powers of two
+    out.push([a, b]);
+  }
+  return out;
+}
+
+test('integer twoSum is exact: a + b = s + e', () => {
+  for (const [a, b] of eftInputs(20000)) {
+    const [s, e] = R.twoSum(a, b);
+    assert.equal(s, Math.fround(a + b));
+    assert.equal(exactScaled(s) + exactScaled(e), exactScaled(a) + exactScaled(b), `twoSum(${a}, ${b})`);
+  }
+});
+
+test('integer twoProd is exact: a * b = p + e', () => {
+  for (const [a, b0] of eftInputs(20000)) {
+    const b = Math.abs(b0) > 1e15 || Math.abs(b0) < 1e-15 ? Math.fround(b0 / 1e10 || 1.5) : b0;
+    if (Math.abs(a * b) < 1e-30 || Math.abs(a * b) > 1e30) continue; // keep e normal
+    const [p, e] = R.twoProd(a, b);
+    assert.equal(p + e, a * b, `twoProd(${a}, ${b})`); // a*b is exact in a double
+  }
+});
+
+test('error terms stay exact when the compiler rounds the main result differently', () => {
+  // Mimic a compiler that fuses or reorders: the float result is off by one ulp.
+  const nudge = (x, dir) => {
+    const buf = new Float32Array([x]);
+    const u = new Uint32Array(buf.buffer);
+    u[0] += dir;
+    return buf[0];
+  };
+  let i = 0;
+  R.eftHooks.sum = (a, b) => nudge(Math.fround(a + b), (i++ % 3) - 1);
+  R.eftHooks.prod = (a, b) => nudge(Math.fround(a * b), (i++ % 3) - 1);
+  try {
+    for (const [a, b] of eftInputs(5000)) {
+      const [s, e] = R.twoSum(a, b);
+      const want = a + b;
+      assert.ok(Math.abs(s + e - want) <= Math.abs(want) * 2 ** -46, `twoSum(${a}, ${b})`);
+      if (Math.abs(a * b) < 1e-30 || Math.abs(a * b) > 1e30) continue;
+      const [p, f] = R.twoProd(a, b);
+      assert.ok(Math.abs(p + f - a * b) <= Math.abs(a * b) * 2 ** -46, `twoProd(${a}, ${b})`);
+    }
+  } finally {
+    R.eftHooks.sum = null;
+    R.eftHooks.prod = null;
+  }
 });

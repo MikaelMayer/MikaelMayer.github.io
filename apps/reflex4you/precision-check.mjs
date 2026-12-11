@@ -10,11 +10,12 @@
 
 import { parseFormulaInput } from './arithmetic-parser.mjs';
 import { compileFormulaForGpu } from './core-engine.mjs';
-import { splitDouble } from './precision-mode.mjs';
+import { splitDouble, applyEftMode } from './precision-mode.mjs';
+import { selectEftMode } from './precision-eft-select.mjs';
 import { PRECISION_GPU_CASES } from './tests/precision-gpu-check.mjs';
 
 // Bump with every change; shown in the report so stale caches are obvious.
-export const CHECK_VERSION = 5;
+export const CHECK_VERSION = 7;
 
 const f32 = Math.fround;
 const df = (v) => splitDouble(v);
@@ -95,18 +96,6 @@ const PRIMITIVE_CASES = [
     a: [A1, 0, 0, 0],
     b: [B1, 0, 0, 0],
     check: (r) => ({ error: relError(r[0] + r[1], A1 + B1, A1) }),
-  },
-  {
-    name: 'df_split',
-    exact: true,
-    glsl: 'r.xy = df_split(u_a.x);',
-    a: [SPLIT_IN, 0, 0, 0],
-    b: [0, 0, 0, 0],
-    check: (r) => {
-      const err = relError(r[0] + r[1], SPLIT_IN, SPLIT_IN);
-      const hiBits = new Uint32Array(new Float32Array([r[0]]).buffer)[0] & 0xfff;
-      return { error: err + (hiBits ? 1 : 0), note: hiBits ? 'hi word has more than 12 bits' : '' };
-    },
   },
   {
     name: 'df_twoProd',
@@ -195,35 +184,11 @@ function compileProgram(gl, fragment) {
   return program;
 }
 
-// Alternative ways to stop the compiler from simplifying the error-free
-// additions. 'current' is what the app ships; the others replace df_twoSum
-// and df_quickTwoSum, wrapping every intermediate in df_hide().
-export const EFT_VARIANTS = [
-  { key: 'current' },
-  { key: 'bits', decl: 'uniform highp uint u_zeroBits;', hide: 'uintBitsToFloat(floatBitsToUint(x) ^ u_zeroBits)' },
-  { key: 'add0', decl: 'uniform float u_zero;', hide: 'x + u_zero' },
-  { key: 'mulAll', decl: '', hide: 'x * u_one' },
-];
-
-function eftSource(variant) {
-  return `${variant.decl}
-float df_hide(float x) { return ${variant.hide}; }
-vec2 df_quickTwoSum(float a, float b) {
-  float s = df_hide(a + b);
-  float e = df_hide(b - df_hide(s - a));
-  return vec2(s, e);
-}
-vec2 df_twoSum(float a, float b) {
-  a = df_hide(a);
-  b = df_hide(b);
-  float s = df_hide(a + b);
-  float v = df_hide(s - a);
-  float e = df_hide(df_hide(a - df_hide(s - v)) + df_hide(b - v));
-  return vec2(s, e);
-}
-
-`;
-}
+// Only the shipped library is tested now (earlier versions compared guard
+// variants; the library has since moved to integer error terms).
+// Both implementations of the error terms (see precision-mode.mjs); the
+// one this GPU's self-test picks is run first and shown in the tables.
+export const EFT_VARIANTS = [{ key: 'float' }, { key: 'integer' }];
 
 // The app's fragment shader for `formula`, without its main() and with a
 // uint output instead of the colour output.
@@ -233,13 +198,8 @@ function shaderPrelude(formula, precision, variant = EFT_VARIANTS[0]) {
     throw new Error(`parse failed: ${parsed.message}`);
   }
   let src = compileFormulaForGpu(parsed.value).fragmentSource;
+  if (precision) src = applyEftMode(src, variant.key);
   src = src.slice(0, src.indexOf('void main() {'));
-  if (precision && variant.hide) {
-    const from = src.indexOf('vec2 df_quickTwoSum(float a, float b) {');
-    const to = src.indexOf('vec2 df_split(float a) {');
-    if (from < 0 || to < from) throw new Error('cannot find df_twoSum to replace');
-    src = src.slice(0, from) + eftSource(variant) + src.slice(to);
-  }
   if (!src.includes('out vec4 outColor;')) {
     throw new Error('unexpected shader layout (no outColor)');
   }
@@ -331,7 +291,7 @@ function sweepInputs(kind, random) {
   return { as, bs };
 }
 
-async function runSweep(gl, emit) {
+async function runSweep(gl, variant, emit) {
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, SWEEP_N, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null);
@@ -352,7 +312,7 @@ ${branches}
   outBits = floatBitsToUint(r);
 }
 `;
-  const program = compileProgram(gl, shaderPrelude('z', true) + main);
+  const program = compileProgram(gl, shaderPrelude('z', true, variant) + main);
   gl.useProgram(program);
   setOne(gl, program);
   const caseLoc = gl.getUniformLocation(program, 'u_case');
@@ -439,6 +399,10 @@ export async function runPrecisionCheck({ onRow = () => {}, z = { re: 0.37, im: 
     return { error };
   }
   const device = describeDevice(gl);
+  const selection = selectEftMode(gl, { useCache: false });
+  device.eftMode = selection.mode;
+  device.eftFailures = (selection.failures || []).map((f) => f.error || `${f.name} ${f.bad}/64`).join('; ');
+  if (EFT_VARIANTS[0].key !== selection.mode) EFT_VARIANTS.reverse();
   const rows = [];
   const emit = async (row) => {
     rows.push(row);
@@ -446,14 +410,14 @@ export async function runPrecisionCheck({ onRow = () => {}, z = { re: 0.37, im: 
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
 
-  try {
-    await runSweep(gl, (row) => emit({ ...row, variant: 'current' }));
-  } catch (e) {
-    await emit({ group: 'sweep', variant: 'current', name: 'sweep', status: 'fail', note: String(e.message || e) });
-  }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, singlePixelFramebuffer);
-  gl.viewport(0, 0, 1, 1);
   for (const variant of EFT_VARIANTS) {
+    try {
+      await runSweep(gl, variant, (row) => emit({ ...row, variant: variant.key }));
+    } catch (e) {
+      await emit({ group: 'sweep', variant: variant.key, name: 'sweep', status: 'fail', note: String(e.message || e) });
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, singlePixelFramebuffer);
+    gl.viewport(0, 0, 1, 1);
     await runSuite(gl, variant, z, async (row) => emit({ ...row, variant: variant.key }));
   }
   return { device, rows };
@@ -559,6 +523,7 @@ export function formatReport({ device, rows, error }) {
     `Reflex4You precision check v${CHECK_VERSION}`,
     `GPU: ${device.renderer} (${device.vendor})`,
     `highp: ${device.highp}; parallel compile: ${device.parallelCompile ? 'yes' : 'no'}`,
+    `self-test picks: ${device.eftMode}${device.eftFailures ? ` (float fails: ${device.eftFailures})` : ''}`,
     `UA: ${device.userAgent}`,
     '',
   ];
@@ -570,7 +535,7 @@ export function formatReport({ device, rows, error }) {
     if (r.note) parts.push(r.note);
     lines.push(parts.join(' | '));
   }
-  lines.push('', 'Fixes tried (twoSum guard variants):');
+  lines.push('', 'Summary:');
   for (const v of summarizeVariants(rows)) {
     const fails = v.failed.map((r) => `${r.name} ${r.error != null ? fmt(r.error) : r.note || ''}`).join('; ');
     lines.push(`${v.key}: ${v.passed}/${v.total} pass${fails ? ` | fails: ${fails}` : ''}`);
