@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Reflex4You – Precision check</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; padding: 16px; background: #06070a; color: #e8eaf0; font: 14px/1.4 system-ui, sans-serif; }
+    h1 { font-size: 18px; margin: 0 0 4px; }
+    p { margin: 4px 0 12px; color: #aab; }
+    #device { font-size: 12px; color: #99a; white-space: pre-wrap; word-break: break-word; margin-bottom: 12px; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #222838; vertical-align: top; }
+    th { color: #889; font-weight: 600; }
+    td.num { font-family: ui-monospace, monospace; white-space: nowrap; }
+    .pass { color: #6ed58a; } .fail { color: #ff6b6b; font-weight: 700; } .info { color: #9db4ff; }
+    h2 { font-size: 15px; margin: 18px 0 6px; }
+    #summary { font-size: 16px; font-weight: 700; margin: 12px 0; }
+    button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #445; background: #1a2030; color: #fff; }
+    pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; color: #99a; }
+    a { color: #9db4ff; }
+  </style>
+</head>
+<body>
+  <h1>Precision mode check</h1>
+  <p>Runs the double-float arithmetic of <code>#precision-mode</code> on this device's GPU and compares it with exact values.
+    Send a screenshot or the copied report. <a href="./index.html">Back to Reflex4You</a></p>
+  <div id="device">Starting…</div>
+  <div id="summary"></div>
+  <h2>Building blocks</h2>
+  <table><thead><tr><th>Test</th><th>Result</th><th>Error</th></tr></thead><tbody id="blocks"></tbody></table>
+  <h2>Random inputs (64 per row, worst case shown)</h2>
+  <table><thead><tr><th>Block</th><th>Result</th><th>Worst error</th></tr></thead><tbody id="sweep"></tbody></table>
+  <h2>Formulas</h2>
+  <table><thead><tr><th>Formula</th><th>Result</th><th>Precision err</th><th>Float err</th></tr></thead><tbody id="formulas"></tbody></table>
+  <p><button id="copy" type="button" disabled>Copy report</button> <span id="copied"></span></p>
+  <pre id="report"></pre>
+  <script type="module">
+    import { runPrecisionCheck, formatReport } from './precision-check.mjs?v=13';
+
+    const fmt = (v) => (v == null ? '' : v === 0 ? '0' : v.toExponential(1));
+    const cell = (text, cls) => {
+      const td = document.createElement('td');
+      td.textContent = text;
+      if (cls) td.className = cls;
+      return td;
+    };
+    let primaryVariant = null;
+    function addRow(row) {
+      document.getElementById('device').textContent = `Running… arithmetic "${row.variant}" (shaders compile one by one; this can take a few minutes)`;
+      primaryVariant ??= row.variant;
+      if (row.variant !== primaryVariant) return; // the other mode is summarised in the report
+      const tr = document.createElement('tr');
+      tr.append(cell(row.name + (row.note ? ` — ${row.note}` : '')), cell(row.status, row.status));
+      tr.append(cell(fmt(row.error), 'num'));
+      if (row.group === 'formulas') tr.append(cell(fmt(row.singleError), 'num'));
+      document.getElementById(row.group).append(tr);
+    }
+
+    try {
+      document.getElementById('device').textContent = 'Running… (the formula tests compile shaders and may take a while)';
+      const result = await runPrecisionCheck({ onRow: addRow });
+      const report = formatReport(result);
+      if (result.error) {
+        document.getElementById('device').textContent = result.error;
+      } else {
+        const d = result.device;
+        document.getElementById('device').textContent =
+          `GPU: ${d.renderer}\nVendor: ${d.vendor}\nhighp: ${d.highp}\nParallel compile: ${d.parallelCompile ? 'yes' : 'no'}
+Precision arithmetic chosen by self-test: ${d.eftMode}\n${d.userAgent}`;
+        const failed = result.rows.filter((r) => r.status === 'fail' && r.variant === primaryVariant).length;
+        const summary = document.getElementById('summary');
+        summary.textContent = failed ? `${failed} test(s) failed (see the variants in the report below)` : 'All tests passed';
+        summary.className = failed ? 'fail' : 'pass';
+      }
+      document.getElementById('report').textContent = report;
+      const copy = document.getElementById('copy');
+      copy.disabled = false;
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(report);
+          document.getElementById('copied').textContent = 'Copied';
+        } catch (_) {
+          document.getElementById('copied').textContent = 'Copy failed; select the text below instead';
+        }
+      });
+    } catch (error) {
+      document.getElementById('device').textContent = `Check crashed: ${error?.message || error}`;
+    }
+  </script>
+</body>
+</html>
